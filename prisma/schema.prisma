@@ -1,21 +1,165 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
-generator client {
-  provider = "prisma-client-js"
+enum ProgramType {
+  SNAP
+  MEDICAID
+  TANF
+  CCDF
+  LIHEAP
+}
+
+enum CaseStatus {
+  INTAKE_DRAFT
+  CONSENT_PENDING
+  READY_FOR_SUBMISSION
+  SUBMITTED
+  APPROVED
+  DENIED
+  APPEAL_PENDING
+  SEALED
+}
+
+enum ConsentStatus {
+  GRANTED
+  REVOKED
+  EXPIRED
+}
+
+enum ObligationStatus {
+  PENDING
+  SATISFIED
+  WAIVED
+  OVERDUE
+}
+
+enum OutboxStatus {
+  PENDING
+  DELIVERED
+  DEAD_LETTER
+}
+
+model ApplicationCase {
+  id                 String          @id @default(uuid())
+  caseRef            String          @unique
+  program            ProgramType
+  county             String          @default("VIGO")
+  status             CaseStatus      @default(INTAKE_DRAFT)
+  applicantPayload   Json
+  targetDivisions    String[]        @default([])
+  portalConfirmation String?
+  submittedAt        DateTime?
+  redeterminationDue DateTime?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  consents    ConsentRecord[]
+  notices     AgencyNotice[]
+  obligations Obligation[]
+
+  @@index([status, redeterminationDue])
+  @@index([program, county])
+}
+
+model ConsentRecord {
+  id              String        @id @default(uuid())
+  caseId          String
+  scope           String
+  status          ConsentStatus @default(GRANTED)
+  signatureDigest String
+  grantedAt       DateTime      @default(now())
+  revokedAt       DateTime?
+  expiresAt       DateTime?
+
+  applicationCase ApplicationCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@index([caseId, status])
+}
+
+model AgencyNotice {
+  id             String   @id @default(uuid())
+  caseId         String
+  noticeType     String
+  externalRef    String   @unique
+  summary        String
+  recordedBy     String
+  rawPayloadHash String
+  receivedAt     DateTime @default(now())
+
+  applicationCase ApplicationCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@index([caseId, receivedAt])
+}
+
+model Obligation {
+  id          String           @id @default(uuid())
+  caseId      String
+  title       String
+  description String
+  dueAt       DateTime
+  status      ObligationStatus @default(PENDING)
+  satisfiedAt DateTime?
+  waivedBy    String?
+  waiverNotes String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  applicationCase ApplicationCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@index([status, dueAt])
+  @@index([caseId])
+}
+
+model EventOutbox {
+  id              String       @id @default(uuid())
+  eventType       String
+  idempotencyKey  String       @unique
+  caseRef         String
+  program         ProgramType
+  targetDivisions String[]
+  consentActive   Boolean      @default(true)
+  urgency         String       @default("NORMAL")
+  payload         Json
+  payloadHash     String
+  status          OutboxStatus @default(PENDING)
+  attempts        Int          @default(0)
+  nextAttemptAt   DateTime     @default(now())
+  lastError       String?
+  deliveredAt     DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@index([status, nextAttemptAt])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  caseId     String?
+  caseRef    String?
+  action     String
+  actor      String
+  details    Json
+  occurredAt DateTime @default(now())
+
+  @@index([caseId, occurredAt])
+  @@index([caseRef])
 }
 
 model FssaApplication {
-  id               String   @id @default(uuid())
-  applicantUuid    String
-  county           String   @default("Vigo")
-  programType      String   // SNAP, TANF, MEDICAID, IMPACT
-  householdSize    Int
+  id                 String   @id @default(uuid())
+  applicantUuid      String
+  county             String   @default("Vigo")
+  programType        String
+  householdSize      Int
   grossMonthlyIncome Float
-  status           String   @default("PENDING_SUBMISSION") // SUBMITTED, UNDER_REVIEW, APPROVED, DENIED
-  submissionPayload Json
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  status             String   @default("PENDING_SUBMISSION")
+  submissionPayload  Json
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 }
