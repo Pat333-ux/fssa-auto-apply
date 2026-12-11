@@ -6,7 +6,7 @@ export const FssaApplicationSchema = z.object({
   programType: z.enum(["SNAP", "TANF", "MEDICAID", "IMPACT"]),
   householdSize: z.number().int().positive("Household size must be at least 1"),
   grossMonthlyIncome: z.number().nonnegative("Income cannot be negative"),
-  submissionPayload: z.record(z.any()),
+  submissionPayload: z.record(z.string(), z.any()),
 });
 
 export type FssaApplicationInput = z.infer<typeof FssaApplicationSchema>;

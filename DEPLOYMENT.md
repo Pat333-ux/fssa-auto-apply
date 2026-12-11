@@ -1,6 +1,6 @@
 # Local testing and Cloud Run deployment
 
-The repository currently has a Fastify API entry point at `src/index.ts`, which compiles to `dist/index.js`. It does not yet contain a dedicated worker entry point or an `npm test` script. Deploy the worker and run the full Vitest suite only after those are added and the corresponding outbox/RBAC changes are merged.
+The Fastify API entry point is `src/index.ts` (`dist/index.js`); the BullMQ worker is `src/worker.ts` (`dist/worker.js`). The worker exposes `/health` for Cloud Run service health checks. The current runtime uses development-only static operator authentication; do not deploy it to production until the OIDC/RBAC work is merged and configured.
 
 ## Local PostgreSQL and Redis
 
@@ -13,14 +13,14 @@ export REDIS_URL="redis://localhost:6380"
 export AUTH_MODE="static_dev"
 ```
 
-After the Prisma schema and initial migration are ready, generate the baseline and run the repository's tests:
+After the Prisma schema is ready, generate the initial migration and run the integration suite:
 
 ```bash
 npx prisma migrate dev --name init_fssa_engine
 npm test
 ```
 
-The current checkout does not define an `npm test` script; add/configure Vitest as part of the test implementation before relying on this command. Stop and remove the disposable test services when finished:
+The Vitest suite uses the PostgreSQL database and verifies Redis connectivity and BullMQ processing. Stop and remove the disposable test services when finished:
 
 ```bash
 docker compose -f docker-compose.test.yml down
@@ -38,8 +38,6 @@ docker run --rm -p 8080:8080 \
   -e DATABASE_URL="$DATABASE_URL" \
   fssa-auto-apply:local
 ```
-
-There is no `dist/worker.js` in the current repository. Do not deploy the worker command below until the worker entry point and its health/lifecycle behavior exist.
 
 ## Google Cloud setup
 
@@ -109,7 +107,7 @@ gcloud run deploy fssa-auto-apply-api \
 
 ### Worker
 
-The repository does not currently have a worker process. Once one is implemented, deploy its actual compiled entry point and configure it for always-allocated CPU and the required network access. The following command is illustrative only; `dist/worker.js` must exist and the process must meet Cloud Run's service lifecycle/health requirements first:
+Deploy the BullMQ worker with always-allocated CPU. It listens on the Cloud Run `PORT` and exposes `/health`; configure a VPC connector if Redis is private.
 
 ```bash
 gcloud run deploy fssa-auto-apply-worker \

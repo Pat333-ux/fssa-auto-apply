@@ -1,0 +1,82 @@
+name: CI — Prisma, Build & Vitest
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_ENV: test
+  DATABASE_URL: postgresql://fssa_test:fssa_test_password@127.0.0.1:5432/fssa_auto_apply_test
+  REDIS_URL: redis://127.0.0.1:6379
+  OPERATOR_STATIC_TOKEN: ci-test-operator-token-123456
+  AGENCY_WEBHOOK_HMAC_SECRET: ci-test-agency-webhook-secret-123456
+
+jobs:
+  test-runtime:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: fssa_test
+          POSTGRES_PASSWORD: fssa_test_password
+          POSTGRES_DB: fssa_auto_apply_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fssa_test -d fssa_auto_apply_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
+      - name: Apply Prisma migrations or push schema
+        run: |
+          if [ -d prisma/migrations ] && [ "$(ls -A prisma/migrations)" ]; then
+            npx prisma migrate deploy
+          else
+            npx prisma db push --skip-generate
+          fi
+
+      - name: Build TypeScript
+        run: npm run build
+
+      - name: Verify compiled entry points
+        run: |
+          test -f dist/index.js
+          test -f dist/worker.js
+
+      - name: Run Vitest suite against PostgreSQL 16 and Redis 7
+        run: npm test
