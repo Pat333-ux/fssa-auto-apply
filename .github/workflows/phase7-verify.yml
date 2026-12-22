@@ -1,0 +1,38 @@
+name: Phase 7 Verification
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: fssa_test
+          POSTGRES_USER: fssa
+          POSTGRES_PASSWORD: fssa_test_password
+        ports: ["5432:5432"]
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - run: npm ci
+      - run: npm run prisma:generate
+      - run: npm run build
+      - run: npm test
+        env:
+          DATABASE_URL: postgres://fssa:fssa_test_password@127.0.0.1:5432/fssa_test
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: "6379"
+          JWT_SIGNING_SECRET: ci-ephemeral-signing-secret
