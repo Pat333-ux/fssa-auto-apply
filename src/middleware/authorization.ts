@@ -1,351 +1,273 @@
-/**
- * BEAST 3.0 — Authorization Middleware
- *
- * Responsibilities:
- * - Deny access by default.
- * - Enforce permission-level role checks.
- * - Enforce resource-level access checks.
- * - Restrict residents to their own records.
- * - Require explicit authorization for caseworker and operator access.
- * - Prevent SYSTEM from receiving unrestricted access.
- *
- * Authentication must run before this module.
- */
 
-import type { AuthenticatedPrincipal } from "./authentication";
+import type {
+  AuthenticatedPrincipal
+} from "./authentication";
 
-export type AuthorizationRole =
-  | "RESIDENT"
-  | "CASEWORKER"
-  | "OPERATOR"
-  | "ADMINISTRATOR"
+export type AuthorizationAction =
+  | "ACTION_READ"
+  | "ACTION_CREATE"
+  | "ACTION_UPDATE"
+  | "ACTION_COMPLETE"
+  | "ACTION_DISMISS"
+  | "ACTION_APPROVE"
+  | "AUDIT_READ"
+  | "AUDIT_VERIFY"
+  | "ADMIN_MANAGE";
+
+export type ResourceType =
+  | "RESIDENT_ACTION"
+  | "RESIDENT_CASE"
+  | "AUDIT_EVENT"
   | "SYSTEM";
 
-export type AuthorizationPermission =
-  | "application:read"
-  | "application:create"
-  | "application:update"
-  | "application:submit"
-  | "action:read"
-  | "action:create"
-  | "action:update"
-  | "action:complete"
-  | "action:dismiss"
-  | "action:approve"
-  | "audit:read"
-  | "case:read"
-  | "case:update"
-  | "agency-notice:read"
-  | "agency-notice:create"
-  | "obligation:read"
-  | "obligation:update"
-  | "system:process-event"
-  | "system:manage";
-
 export interface AuthorizationResource {
-  /**
-   * Stable identifier for the protected resource.
-   */
-  resourceId: string;
-
-  /**
-   * Resource category, such as APPLICATION, ACTION, or CASE.
-   */
-  resourceType: string;
-
-  /**
-   * Resident reference associated with the resource.
-   * This is an internal reference, not a resident's name or SSN.
-   */
+  type: ResourceType;
+  id?: string;
   residentReference?: string;
-
-  /**
-   * Case reference associated with the resource.
-   */
-  caseRef?: string;
-}
-
-export interface ResourceAccessFacts {
-  /**
-   * True only when the authenticated resident owns this resource.
-   * Ownership must be established by a trusted server-side lookup.
-   */
-  isResidentOwner: boolean;
-
-  /**
-   * True only when the caseworker is assigned to this case/resource.
-   */
-  isAssignedCaseworker: boolean;
-
-  /**
-   * True only when the operator has an approved operational grant
-   * for this resource and requested operation.
-   */
-  hasOperatorGrant: boolean;
-
-  /**
-   * True only when an administrator has an explicit grant for
-   * this resource and requested operation.
-   */
-  hasAdministratorGrant: boolean;
-
-  /**
-   * True only when the system identity is authorized for this
-   * particular operation by trusted server-side policy.
-   */
-  hasSystemGrant: boolean;
-}
-
-export interface ResourceAccessResolver {
-  resolve(input: {
-    principal: AuthenticatedPrincipal;
-    permission: AuthorizationPermission;
-    resource: AuthorizationResource;
-  }): Promise<ResourceAccessFacts>;
+  caseReference?: string;
+  ownerSubject?: string;
 }
 
 export interface AuthorizationRequest {
-  principal?: AuthenticatedPrincipal | null;
-  permission: AuthorizationPermission;
+  principal?: AuthenticatedPrincipal;
+  action: AuthorizationAction;
   resource: AuthorizationResource;
+  requestId?: string;
 }
 
-export interface AuthorizationSuccess {
-  authorized: true;
-  principal: AuthenticatedPrincipal;
-  permission: AuthorizationPermission;
+export interface AuthorizationDecision {
+  allowed: boolean;
+  statusCode: 200 | 401 | 403;
+  code:
+    | "AUTHORIZED"
+    | "AUTHENTICATION_REQUIRED"
+    | "ROLE_NOT_PERMITTED"
+    | "RESOURCE_ACCESS_DENIED"
+    | "POLICY_DENIED";
+  reason: string;
+  requestId?: string;
 }
 
-export interface AuthorizationFailure {
-  authorized: false;
-  statusCode: 401 | 403;
-  code: "AUTHENTICATION_REQUIRED" | "PERMISSION_DENIED";
-  message: string;
+export interface AuthorizationPolicy {
+  action: AuthorizationAction;
+  roles: readonly string[];
+  resourceTypes: readonly ResourceType[];
 }
 
-export type AuthorizationResult =
-  | AuthorizationSuccess
-  | AuthorizationFailure;
+export interface ResidentOwnershipResolver {
+  canAccessResident(
+    principal: AuthenticatedPrincipal,
+    residentReference: string
+  ): Promise<boolean>;
+}
 
 export interface AuthorizationConfig {
-  /**
-   * Optional additional permissions granted to selected roles.
-   * These permissions still require resource-level authorization.
-   */
-  additionalRolePermissions?: Partial<
-    Record<AuthorizationRole, AuthorizationPermission[]>
-  >;
-
-  /**
-   * SYSTEM permissions are separately allowlisted.
-   * A SYSTEM role never receives access through a wildcard.
-   */
-  systemPermissions?: AuthorizationPermission[];
+  policies?: readonly AuthorizationPolicy[];
+  ownershipResolver?: ResidentOwnershipResolver;
+  allowAdministratorOverride?: boolean;
 }
 
-const DEFAULT_ROLE_PERMISSIONS: Record<
-  AuthorizationRole,
-  AuthorizationPermission[]
-> = {
-  RESIDENT: [
-    "application:read",
-    "application:create",
-    "application:update",
-    "application:submit",
-    "action:read",
-    "action:complete",
-    "action:dismiss",
-    "case:read",
-    "agency-notice:read",
-    "obligation:read"
-  ],
-
-  CASEWORKER: [
-    "application:read",
-    "application:update",
-    "action:read",
-    "action:create",
-    "action:update",
-    "action:complete",
-    "case:read",
-    "case:update",
-    "agency-notice:read",
-    "agency-notice:create",
-    "obligation:read",
-    "obligation:update"
-  ],
-
-  OPERATOR: [
-    "application:read",
-    "application:update",
-    "action:read",
-    "action:create",
-    "action:update",
-    "action:approve",
-    "audit:read",
-    "case:read",
-    "case:update",
-    "agency-notice:read",
-    "agency-notice:create",
-    "obligation:read",
-    "obligation:update",
-    "system:process-event"
-  ],
-
-  ADMINISTRATOR: [
-    "audit:read",
-    "system:manage"
-  ],
-
-  SYSTEM: []
-};
+const DEFAULT_POLICIES: readonly AuthorizationPolicy[] = [
+  {
+    action: "ACTION_READ",
+    roles: ["RESIDENT", "CASEWORKER", "OPERATOR", "ADMINISTRATOR"],
+    resourceTypes: ["RESIDENT_ACTION"]
+  },
+  {
+    action: "ACTION_CREATE",
+    roles: ["RESIDENT", "CASEWORKER", "OPERATOR"],
+    resourceTypes: ["RESIDENT_ACTION"]
+  },
+  {
+    action: "ACTION_UPDATE",
+    roles: ["RESIDENT", "CASEWORKER", "OPERATOR"],
+    resourceTypes: ["RESIDENT_ACTION"]
+  },
+  {
+    action: "ACTION_COMPLETE",
+    roles: ["RESIDENT", "CASEWORKER"],
+    resourceTypes: ["RESIDENT_ACTION"]
+  },
+  {
+    action: "ACTION_DISMISS",
+    roles: ["RESIDENT", "CASEWORKER"],
+    resourceTypes: ["RESIDENT_ACTION"]
+  },
+  {
+    action: "ACTION_APPROVE",
+    roles: ["OPERATOR", "ADMINISTRATOR"],
+    resourceTypes: ["RESIDENT_ACTION"]
+  },
+  {
+    action: "AUDIT_READ",
+    roles: ["OPERATOR", "ADMINISTRATOR"],
+    resourceTypes: ["AUDIT_EVENT"]
+  },
+  {
+    action: "AUDIT_VERIFY",
+    roles: ["OPERATOR", "ADMINISTRATOR"],
+    resourceTypes: ["AUDIT_EVENT"]
+  },
+  {
+    action: "ADMIN_MANAGE",
+    roles: ["ADMINISTRATOR"],
+    resourceTypes: ["SYSTEM"]
+  }
+];
 
 export class AuthorizationMiddleware {
-  private readonly rolePermissions: Record<
-    AuthorizationRole,
-    Set<AuthorizationPermission>
-  >;
+  private readonly policies: readonly AuthorizationPolicy[];
+  private readonly ownershipResolver?: ResidentOwnershipResolver;
+  private readonly allowAdministratorOverride: boolean;
 
-  private readonly systemPermissions: Set<AuthorizationPermission>;
-
-  constructor(
-    private readonly resolver: ResourceAccessResolver,
-    config: AuthorizationConfig = {}
-  ) {
-    this.rolePermissions = {
-      RESIDENT: new Set(DEFAULT_ROLE_PERMISSIONS.RESIDENT),
-      CASEWORKER: new Set(DEFAULT_ROLE_PERMISSIONS.CASEWORKER),
-      OPERATOR: new Set(DEFAULT_ROLE_PERMISSIONS.OPERATOR),
-      ADMINISTRATOR: new Set(DEFAULT_ROLE_PERMISSIONS.ADMINISTRATOR),
-      SYSTEM: new Set()
-    };
-
-    for (const [role, permissions] of Object.entries(
-      config.additionalRolePermissions ?? {}
-    )) {
-      const typedRole = role as AuthorizationRole;
-
-      for (const permission of permissions ?? []) {
-        this.rolePermissions[typedRole].add(permission);
-      }
-    }
-
-    this.systemPermissions = new Set(
-      config.systemPermissions ?? []
-    );
+  constructor(config: AuthorizationConfig = {}) {
+    this.policies = config.policies ?? DEFAULT_POLICIES;
+    this.ownershipResolver = config.ownershipResolver;
+    this.allowAdministratorOverride =
+      config.allowAdministratorOverride ?? false;
   }
 
-  /**
-   * Authorizes one principal for one permission on one resource.
-   *
-   * Missing identity returns 401.
-   * Insufficient role or resource access returns 403.
-   * Resolver errors are allowed to propagate so infrastructure
-   * failures cannot accidentally become successful authorization.
-   */
   async authorize(
     request: AuthorizationRequest
-  ): Promise<AuthorizationResult> {
-    const { principal, permission, resource } = request;
+  ): Promise<AuthorizationDecision> {
+    const { principal, action, resource, requestId } = request;
 
-    if (!principal) {
-      return {
-        authorized: false,
-        statusCode: 401,
-        code: "AUTHENTICATION_REQUIRED",
-        message: "Authentication is required."
-      };
+    if (!principal || !principal.subject || !principal.roles?.length) {
+      return this.deny(
+        401,
+        "AUTHENTICATION_REQUIRED",
+        "A verified authenticated identity is required.",
+        requestId
+      );
+    }
+
+    if (!resource?.type || !action) {
+      return this.deny(
+        403,
+        "POLICY_DENIED",
+        "The authorization request is incomplete.",
+        requestId
+      );
+    }
+
+    const policy = this.policies.find(
+      candidate =>
+        candidate.action === action &&
+        candidate.resourceTypes.includes(resource.type)
+    );
+
+    if (!policy) {
+      return this.deny(
+        403,
+        "POLICY_DENIED",
+        "No authorization policy permits this operation.",
+        requestId
+      );
+    }
+
+    const hasRequiredRole = principal.roles.some(role =>
+      policy.roles.includes(role)
+    );
+
+    if (!hasRequiredRole) {
+      return this.deny(
+        403,
+        "ROLE_NOT_PERMITTED",
+        "The authenticated identity does not have a permitted role.",
+        requestId
+      );
     }
 
     if (
-      !resource.resourceId.trim() ||
-      !resource.resourceType.trim()
+      principal.roles.includes("ADMINISTRATOR") &&
+      this.allowAdministratorOverride &&
+      policy.roles.includes("ADMINISTRATOR")
     ) {
-      return this.denied();
+      return this.allow(requestId);
     }
 
-    const roles = principal.roles as AuthorizationRole[];
+    const isResident = principal.roles.includes("RESIDENT");
 
-    const recognizedRoles = roles.filter((role) =>
-      this.isRecognizedRole(role)
+    if (isResident) {
+      const ownershipAllowed = await this.verifyResidentOwnership(
+        principal,
+        resource
+      );
+
+      if (!ownershipAllowed) {
+        return this.deny(
+          403,
+          "RESOURCE_ACCESS_DENIED",
+          "The resident is not authorized to access this resource.",
+          requestId
+        );
+      }
+    }
+
+    if (
+      resource.ownerSubject &&
+      resource.ownerSubject !== principal.subject &&
+      !principal.roles.some(role =>
+        ["CASEWORKER", "OPERATOR", "ADMINISTRATOR"].includes(role)
+      )
+    ) {
+      return this.deny(
+        403,
+        "RESOURCE_ACCESS_DENIED",
+        "The requested resource belongs to another identity.",
+        requestId
+      );
+    }
+
+    return this.allow(requestId);
+  }
+
+  private async verifyResidentOwnership(
+    principal: AuthenticatedPrincipal,
+    resource: AuthorizationResource
+  ): Promise<boolean> {
+    if (
+      resource.ownerSubject &&
+      resource.ownerSubject === principal.subject
+    ) {
+      return true;
+    }
+
+    if (
+      !resource.residentReference ||
+      !this.ownershipResolver
+    ) {
+      return false;
+    }
+
+    return this.ownershipResolver.canAccessResident(
+      principal,
+      resource.residentReference
     );
+  }
 
-    if (recognizedRoles.length === 0) {
-      return this.denied();
-    }
-
-    const hasPermission = recognizedRoles.some((role) => {
-      if (role === "SYSTEM") {
-        return this.systemPermissions.has(permission);
-      }
-
-      return this.rolePermissions[role].has(permission);
-    });
-
-    if (!hasPermission) {
-      return this.denied();
-    }
-
-    const access = await this.resolver.resolve({
-      principal,
-      permission,
-      resource
-    });
-
-    const resourceAuthorized = recognizedRoles.some((role) => {
-      switch (role) {
-        case "RESIDENT":
-          return access.isResidentOwner;
-
-        case "CASEWORKER":
-          return access.isAssignedCaseworker;
-
-        case "OPERATOR":
-          return access.hasOperatorGrant;
-
-        case "ADMINISTRATOR":
-          return access.hasAdministratorGrant;
-
-        case "SYSTEM":
-          return (
-            this.systemPermissions.has(permission) &&
-            access.hasSystemGrant
-          );
-
-        default:
-          return false;
-      }
-    });
-
-    if (!resourceAuthorized) {
-      return this.denied();
-    }
-
+  private allow(requestId?: string): AuthorizationDecision {
     return {
-      authorized: true,
-      principal,
-      permission
+      allowed: true,
+      statusCode: 200,
+      code: "AUTHORIZED",
+      reason: "Authorization policy satisfied.",
+      requestId
     };
   }
 
-  private isRecognizedRole(
-    role: string
-  ): role is AuthorizationRole {
-    return (
-      role === "RESIDENT" ||
-      role === "CASEWORKER" ||
-      role === "OPERATOR" ||
-      role === "ADMINISTRATOR" ||
-      role === "SYSTEM"
-    );
-  }
-
-  private denied(): AuthorizationFailure {
+  private deny(
+    statusCode: 401 | 403,
+    code: AuthorizationDecision["code"],
+    reason: string,
+    requestId?: string
+  ): AuthorizationDecision {
     return {
-      authorized: false,
-      statusCode: 403,
-      code: "PERMISSION_DENIED",
-      message: "The requested operation is not authorized."
+      allowed: false,
+      statusCode,
+      code,
+      reason,
+      requestId
     };
   }
 }
