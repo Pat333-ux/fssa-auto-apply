@@ -1,0 +1,332 @@
+/**
+ * BEAST 3.0 — Action Event Processor
+ *
+ * File:
+ * src/intelligence/action-engine/runtime/action-event-processor.ts
+ *
+ * Purpose:
+ * Processes incoming FSSA events through the action-engine runtime while
+ * providing retry boundaries and structured processing outcomes.
+ *
+ * Important:
+ * True exactly-once processing is not guaranteed by this class alone.
+ * Durable idempotency requires a database-backed event repository with
+ * unique constraints and atomic state transitions.
+ */
+
+export type ActionEventProcessingStatus =
+  | "PROCESSED"
+  | "DUPLICATE"
+  | "RETRY_PENDING"
+  | "FAILED"
+  | "REJECTED";
+
+export interface ActionEventEnvelope {
+  eventId: string;
+  idempotencyKey: string;
+  correlationId: string;
+  eventType: string;
+  eventVersion: string;
+  occurredAt: string;
+  payload: unknown;
+}
+
+export interface ActionEventRuntimeResult {
+  status: "PROCESSED" | "NO_ACTION" | "REJECTED";
+  actionIds: string[];
+  message?: string;
+}
+
+export interface ActionEventRuntimePort {
+  handle(
+    event: ActionEventEnvelope
+  ): Promise<ActionEventRuntimeResult>;
+}
+
+export interface ActionEventClaim {
+  eventId: string;
+  idempotencyKey: string;
+  leaseToken: string;
+  attempt: number;
+}
+
+export type ActionEventClaimResult =
+  | { status: "CLAIMED"; claim: ActionEventClaim }
+  | { status: "DUPLICATE" }
+  | { status: "IN_PROGRESS" }
+  | { status: "UNAVAILABLE" };
+
+export interface ActionEventRepositoryPort {
+  /**
+   * Atomically claims an event.
+   *
+   * The implementation must enforce uniqueness on eventId and idempotencyKey
+   * and prevent two workers from owning the same active lease.
+   */
+  claim(
+    event: ActionEventEnvelope,
+    leaseDurationMs: number
+  ): Promise<ActionEventClaimResult>;
+
+  /**
+   * Marks an event complete only if the lease token still belongs to
+   * this worker.
+   */
+  complete(
+    claim: ActionEventClaim,
+    result: ActionEventRuntimeResult
+  ): Promise<void>;
+
+  /**
+   * Schedules a retry only if the lease token still belongs to this worker.
+   */
+  scheduleRetry(
+    claim: ActionEventClaim,
+    retryAt: string,
+    errorCode: string
+  ): Promise<void>;
+
+  /**
+   * Marks an event as permanently failed after retry exhaustion.
+   */
+  fail(
+    claim: ActionEventClaim,
+    errorCode: string
+  ): Promise<void>;
+}
+
+export interface ActionEventProcessorOptions {
+  runtime: ActionEventRuntimePort;
+  repository: ActionEventRepositoryPort;
+  maxAttempts?: number;
+  baseRetryDelayMs?: number;
+  maxRetryDelayMs?: number;
+  leaseDurationMs?: number;
+  clock?: () => number;
+}
+
+export interface ActionEventProcessingResult {
+  status: ActionEventProcessingStatus;
+  eventId: string;
+  correlationId: string;
+  attempt?: number;
+  retryAt?: string;
+  actionIds: string[];
+  message?: string;
+}
+
+export class ActionEventProcessor {
+  private readonly maxAttempts: number;
+  private readonly baseRetryDelayMs: number;
+  private readonly maxRetryDelayMs: number;
+  private readonly leaseDurationMs: number;
+  private readonly clock: () => number;
+
+  constructor(private readonly options: ActionEventProcessorOptions) {
+    this.maxAttempts = options.maxAttempts ?? 5;
+    this.baseRetryDelayMs = options.baseRetryDelayMs ?? 1_000;
+    this.maxRetryDelayMs = options.maxRetryDelayMs ?? 60_000;
+    this.leaseDurationMs = options.leaseDurationMs ?? 30_000;
+    this.clock = options.clock ?? Date.now;
+
+    this.validateConfiguration();
+  }
+
+  async process(
+    event: ActionEventEnvelope
+  ): Promise<ActionEventProcessingResult> {
+    const validationError = this.validateEvent(event);
+
+    if (validationError) {
+      return {
+        status: "REJECTED",
+        eventId: event?.eventId ?? "unknown",
+        correlationId: event?.correlationId ?? "unknown",
+        actionIds: [],
+        message: validationError,
+      };
+    }
+
+    let claimResult: ActionEventClaimResult;
+
+    try {
+      claimResult = await this.options.repository.claim(
+        event,
+        this.leaseDurationMs
+      );
+    } catch {
+      return {
+        status: "RETRY_PENDING",
+        eventId: event.eventId,
+        correlationId: event.correlationId,
+        actionIds: [],
+        message: "Event claim storage is temporarily unavailable.",
+      };
+    }
+
+    if (claimResult.status === "DUPLICATE") {
+      return this.result(event, "DUPLICATE", []);
+    }
+
+    if (claimResult.status === "IN_PROGRESS") {
+      return {
+        ...this.result(event, "RETRY_PENDING", []),
+        message: "Event is currently being processed by another worker.",
+      };
+    }
+
+    if (claimResult.status === "UNAVAILABLE") {
+      return {
+        ...this.result(event, "RETRY_PENDING", []),
+        message: "Event claim could not be acquired.",
+      };
+    }
+
+    const claim = claimResult.claim;
+
+    try {
+      const runtimeResult = await this.options.runtime.handle(event);
+
+      if (runtimeResult.status === "REJECTED") {
+        await this.options.repository.fail(
+          claim,
+          "RUNTIME_REJECTED"
+        );
+
+        return {
+          ...this.result(event, "REJECTED", runtimeResult.actionIds),
+          attempt: claim.attempt,
+          message: runtimeResult.message ?? "Runtime rejected the event.",
+        };
+      }
+
+      await this.options.repository.complete(claim, runtimeResult);
+
+      return {
+        ...this.result(event, "PROCESSED", runtimeResult.actionIds),
+        attempt: claim.attempt,
+        message: runtimeResult.message,
+      };
+    } catch {
+      if (claim.attempt >= this.maxAttempts) {
+        try {
+          await this.options.repository.fail(
+            claim,
+            "MAX_ATTEMPTS_EXCEEDED"
+          );
+        } catch {
+          // The durable worker/recovery process must detect expired leases.
+        }
+
+        return {
+          ...this.result(event, "FAILED", []),
+          attempt: claim.attempt,
+          message: "Event processing exhausted its retry allowance.",
+        };
+      }
+
+      const retryDelay = this.calculateRetryDelay(claim.attempt);
+      const retryAt = new Date(this.clock() + retryDelay).toISOString();
+
+      try {
+        await this.options.repository.scheduleRetry(
+          claim,
+          retryAt,
+          "PROCESSING_ERROR"
+        );
+      } catch {
+        return {
+          ...this.result(event, "RETRY_PENDING", []),
+          attempt: claim.attempt,
+          retryAt,
+          message: "Processing failed and retry scheduling needs recovery.",
+        };
+      }
+
+      return {
+        ...this.result(event, "RETRY_PENDING", []),
+        attempt: claim.attempt,
+        retryAt,
+        message: "Event processing failed; retry has been scheduled.",
+      };
+    }
+  }
+
+  private calculateRetryDelay(attempt: number): number {
+    const exponent = Math.max(0, attempt - 1);
+    const delay = this.baseRetryDelayMs * 2 ** exponent;
+
+    return Math.min(delay, this.maxRetryDelayMs);
+  }
+
+  private validateEvent(
+    event: ActionEventEnvelope
+  ): string | null {
+    if (!event || typeof event !== "object") {
+      return "Event envelope is required.";
+    }
+
+    const requiredFields: Array<keyof ActionEventEnvelope> = [
+      "eventId",
+      "idempotencyKey",
+      "correlationId",
+      "eventType",
+      "eventVersion",
+      "occurredAt",
+    ];
+
+    for (const field of requiredFields) {
+      const value = event[field];
+
+      if (typeof value !== "string" || value.trim().length === 0) {
+        return `Event field ${field} is required.`;
+      }
+    }
+
+    if (Number.isNaN(Date.parse(event.occurredAt))) {
+      return "Event occurredAt must be a valid date.";
+    }
+
+    return null;
+  }
+
+  private validateConfiguration(): void {
+    if (!Number.isInteger(this.maxAttempts) || this.maxAttempts < 1) {
+      throw new Error("maxAttempts must be a positive integer.");
+    }
+
+    if (
+      !Number.isFinite(this.baseRetryDelayMs) ||
+      this.baseRetryDelayMs < 1
+    ) {
+      throw new Error("baseRetryDelayMs must be positive.");
+    }
+
+    if (
+      !Number.isFinite(this.maxRetryDelayMs) ||
+      this.maxRetryDelayMs < this.baseRetryDelayMs
+    ) {
+      throw new Error("maxRetryDelayMs must be at least baseRetryDelayMs.");
+    }
+
+    if (
+      !Number.isFinite(this.leaseDurationMs) ||
+      this.leaseDurationMs < 1
+    ) {
+      throw new Error("leaseDurationMs must be positive.");
+    }
+  }
+
+  private result(
+    event: ActionEventEnvelope,
+    status: ActionEventProcessingStatus,
+    actionIds: string[]
+  ): ActionEventProcessingResult {
+    return {
+      status,
+      eventId: event.eventId,
+      correlationId: event.correlationId,
+      actionIds,
+    };
+  }
+}
