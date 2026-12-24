@@ -165,24 +165,24 @@ model FssaApplication {
 }
 
 model ResidentAction {
-  id                 String   @id @default(uuid())
-  actionId           String   @unique
-  schemaVersion      String
-  residentReference  String
-  caseRef            String?
-  category            String
-  priority            String
-  status              String
-  title               String
-  description         String
-  recommendedAction  String
-  source              Json
-  deadline            Json?
-  requiresHumanReview Boolean  @default(false)
-  createdAt           DateTime @default(now())
-  updatedAt           DateTime @updatedAt
-  completedAt         DateTime?
-  dismissedAt         DateTime?
+  id                  String   @id @default(uuid())
+  actionId            String   @unique
+  schemaVersion       String
+  residentReference   String
+  caseRef             String?
+  category             String
+  priority             String
+  status               String
+  title                String
+  description          String
+  recommendedAction   String
+  source               Json
+  deadline             Json?
+  requiresHumanReview  Boolean  @default(false)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  completedAt          DateTime?
+  dismissedAt          DateTime?
 
   recommendations ActionRecommendation[]
   transitions     ActionLifecycleTransition[]
