@@ -138,17 +138,6 @@ model EventOutbox {
   @@index([status, nextAttemptAt])
 }
 
-model ProcessedOutboxEvent {
-  id          String   @id
-  outboxId    String   @map("outbox_id")
-  keyDigest   String   @unique @map("key_digest")
-  kind        String
-  processedAt DateTime @default(now()) @map("processed_at")
-
-  @@index([outboxId], map: "processed_outbox_events_outbox_id_idx")
-  @@map("processed_outbox_events")
-}
-
 model AuditLog {
   id         String   @id @default(uuid())
   caseId     String?
@@ -176,24 +165,24 @@ model FssaApplication {
 }
 
 model ResidentAction {
-  id                  String   @id @default(uuid())
-  actionId            String   @unique
-  schemaVersion       String
-  residentReference   String
-  caseRef             String?
-  category             String
-  priority             String
-  status               String
-  title                String
-  description          String
-  recommendedAction   String
-  source               Json
-  deadline             Json?
-  requiresHumanReview  Boolean  @default(false)
-  createdAt            DateTime @default(now())
-  updatedAt            DateTime @updatedAt
-  completedAt          DateTime?
-  dismissedAt          DateTime?
+  id                 String   @id @default(uuid())
+  actionId           String   @unique
+  schemaVersion      String
+  residentReference  String
+  caseRef            String?
+  category            String
+  priority            String
+  status              String
+  title               String
+  description         String
+  recommendedAction  String
+  source              Json
+  deadline            Json?
+  requiresHumanReview Boolean  @default(false)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  completedAt         DateTime?
+  dismissedAt         DateTime?
 
   recommendations ActionRecommendation[]
   transitions     ActionLifecycleTransition[]
@@ -262,4 +251,15 @@ model ActionAuditEvent {
   @@index([actionId, sequence])
   @@index([eventType, occurredAt])
   @@index([actorType, actorId])
+}
+
+model ProcessedOutboxEvent {
+  id          String   @id
+  outboxId    String   @map("outbox_id")
+  keyDigest   String   @unique @map("key_digest")
+  kind        String
+  processedAt DateTime @default(now()) @map("processed_at")
+
+  @@index([outboxId], map: "processed_outbox_events_outbox_id_idx")
+  @@map("processed_outbox_events")
 }
