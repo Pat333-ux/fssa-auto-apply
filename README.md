@@ -1,21 +1,22 @@
 
 # BEAST 3.0 — FSSA Civic Governance & Benefits Administration Engine
 
-**Repository:** `fssa-auto-apply`  
 **Organization:** New World Order Health and WellBeing Ministries DAO, LLC  
 **Platform:** BEAST 3.0  
-**Development milestone:** Phase 8 — Resident Protection & Administrative Resilience  
-**Status:** Active development — integration and validation required
+**Repository:** [Pat333-ux/fssa-auto-apply](https://github.com/Pat333-ux/fssa-auto-apply)  
+**Development status:** Active development — integration and validation required
+
+> Building a Higher Standard of Wellbeing for Indiana Residents.
 
 ---
 
-## 1. Project mission
+## 1. Project Overview
 
-The BEAST 3.0 FSSA Civic Governance & Benefits Administration Engine is a modular public-benefits modernization project designed to support more accessible, accountable, transparent, and coordinated resident services.
+The BEAST 3.0 FSSA Civic Governance & Benefits Administration Engine is an independent, modular public-benefits modernization project designed to support accessible, accountable, transparent, and coordinated resident services.
 
-The project focuses on improving how resident-service workflows are organized, validated, tracked, explained, and recovered when administrative or technical failures occur.
+The project is intended to provide a technical foundation for organizing resident workflows, tracking administrative actions, coordinating services, protecting resident information, and improving operational resilience.
 
-Its long-term objective is to establish a people-centered service coordination architecture that can support:
+Its long-term objective is to establish a people-centered service coordination architecture capable of supporting:
 
 - Resident service navigation.
 - Public-benefit application workflows.
@@ -26,94 +27,130 @@ Its long-term objective is to establish a people-centered service coordination a
 - Operational accountability.
 - Secure digital government services.
 
-BEAST 3.0 is an independent development project. It is not an official Indiana FSSA system and does not represent an agency-approved replacement for existing government programs.
+**Important:** This is an independent development project. It is not an official Indiana FSSA system, does not represent agency endorsement, and does not independently determine eligibility for government benefits.
 
-## 2. Development progress
+## 2. Development Status
 
 The repository has progressed through eight planned development phases.
 
 | Phase | Development area |
 |---|---|
-| Phase 1 | Foundational project architecture |
-| Phase 2 | Core application infrastructure |
-| Phase 3 | Resident and benefits workflow foundations |
-| Phase 4 | API and service architecture |
-| Phase 5 | Integration and operational foundations |
-| Phase 6 | Fastify API runtime |
-| Phase 7 | Runtime, authentication, resident ownership, and outbox foundations |
-| Phase 8 | Resident protection and administrative resilience |
+| 1 | Foundational project architecture |
+| 2 | Core application infrastructure |
+| 3 | Resident and benefits workflow foundations |
+| 4 | API and service architecture |
+| 5 | Integration and operational foundations |
+| 6 | Fastify API runtime |
+| 7 | Authentication, resident ownership, and outbox foundations |
+| 8 | Resident protection and administrative resilience |
 
-Phase 8 adds a structured resident-protection layer covering consent, rights notices, appeals, explanations, continuity risk, notifications, audit correlation, resident events, and failed-job recovery.
+Phase 8 source and documentation have been authored. Integration, compilation, automated testing, and production readiness must be verified before these capabilities are considered complete.
 
-**Development status:** Planned Phase 8 source and documentation files have been authored. Integration, compilation, automated test execution, and production readiness remain subject to verification.
+### Current engineering priorities
 
-## 3. Core capabilities
+- Resolve Prisma schema validation.
+- Generate and verify the Prisma client.
+- Resolve TypeScript compilation errors.
+- Complete Action Intelligence Engine service integration.
+- Verify authorization and resident ownership enforcement.
+- Test idempotent outbox processing.
+- Validate database migrations.
+- Execute automated tests.
 
-### 3.1 Resident service coordination
+## 3. Architecture
 
-The engine is designed to support organized resident workflows, including:
+The intended system separates API operations, security, business logic, persistence, and asynchronous processing.
 
-- Resident intake.
-- Application tracking.
-- Case-related workflow coordination.
-- Administrative status visibility.
-- Service referrals.
-- Resident communication.
-- Cross-service coordination.
+```text
+Resident / Authorized Operator
+             |
+             v
+       Fastify API
+             |
+             v
+ Authentication and Authorization
+             |
+             v
+       Request Validation
+             |
+             v
+        Domain Services
+             |
+       +-----+------+
+       |            |
+       v            v
+   PostgreSQL   Audit / Outbox
+       |            |
+       |            v
+       |        Redis Queue
+       |            |
+       |            v
+       |       Background Worker
+       |            |
+       +------------+
+             |
+             v
+       Service Results
+```
 
-### 3.2 Public-benefit workflow modernization
+The architecture is designed to provide:
 
-The architecture provides a foundation for:
+1. Validated API requests.
+2. Authenticated actors.
+3. Resident-scoped authorization.
+4. Domain-level business rules.
+5. Structured database persistence.
+6. Traceable administrative events.
+7. Controlled asynchronous processing.
+8. Recoverable workflow operations.
 
-- Structured application processing.
-- Validation of submitted information.
-- Workflow tracking.
-- Administrative task coordination.
-- Integration with authorized external services.
-- Auditable processing records.
+## 4. Technology Stack
 
-Automated workflow assistance must not be represented as an official eligibility determination.
+| Layer | Technology |
+|---|---|
+| Runtime | Node.js |
+| Language | TypeScript |
+| API framework | Fastify |
+| Database | PostgreSQL |
+| ORM | Prisma |
+| Queue processing | BullMQ |
+| Queue infrastructure | Redis |
+| Authentication | JOSE |
+| Validation | Zod |
+| Testing | Vitest, where configured |
+| Deployment artifacts | Google Cloud Run configuration |
 
-### 3.3 Resident protection
+Actual compatibility must be verified against the repository's package configuration and deployment files.
 
-Phase 8 introduces:
+## 5. Phase 8 — Resident Protection and Administrative Resilience
+
+Phase 8 establishes the planned resident-protection architecture.
+
+### Resident protection
+
+The development scope includes:
 
 - Consent lifecycle management.
-- Rights notice records.
+- Resident rights notice records.
 - Acknowledgment tracking.
 - Appeal coordination.
 - Resident-facing action explanations.
 - Notification preference management.
 - Resident-scoped event contracts.
 
-These capabilities are intended to make administrative processes more understandable and accountable.
+### Administrative resilience
 
-### 3.4 Administrative resilience
-
-The system includes planned foundations for:
+The development scope includes:
 
 - Continuity risk assessment.
 - Failed-job quarantine.
-- Controlled retries.
+- Controlled retry mechanisms.
 - Idempotent processing.
 - Audit event correlation.
 - Standardized resident workflow events.
-- Operational recovery.
+- Operational recovery procedures.
 
-### 3.5 Accountability and auditability
-
-The architecture emphasizes:
-
-- Explicit event identifiers.
-- Resident and case scoping.
-- Correlation identifiers.
-- Controlled access to sensitive audit details.
-- Append-only audit interfaces.
-- Traceable administrative operations.
-
-## 4. Phase 8 architecture
-
-### Resident protection components
+### Phase 8 component inventory
 
 | Component | Source file |
 |---|---|
@@ -131,45 +168,117 @@ The architecture emphasizes:
 | Audit correlation | `src/services/audit-correlator.ts` |
 | Resident events | `src/contracts/resident-events.ts` |
 
-### Phase 8 documentation
+The presence of a source file does not independently establish successful integration or tested behavior.
 
-- `docs/phase8-architecture.md`
-- `docs/phase8-readiness.md`
+## 6. Action Intelligence Engine
 
-These documents establish the architecture, security boundaries, implementation checklist, and release gates.
+The repository also contains an Action Intelligence Engine architecture intended to help organize resident-related administrative actions.
 
-## 5. Technical architecture
+Its development scope includes:
 
-The repository's documented technology foundation includes:
+- Action detection.
+- Priority assessment.
+- Recommendation generation.
+- Action lifecycle tracking.
+- Audit event recording.
+- Deadline event ingestion.
+- Human review requirements.
+- Idempotent event processing.
 
-| Layer | Technology |
-|---|---|
-| Runtime | Node.js |
-| Language | TypeScript |
-| API | Fastify |
-| Database | PostgreSQL |
-| ORM | Prisma |
-| Queue processing | BullMQ |
-| Queue infrastructure | Redis |
-| Authentication | JOSE-based authentication |
-| Testing | Repository-configured automated tests |
-| Deployment artifacts | Cloud Run configuration |
+### Intended action lifecycle
 
-The intended architectural separation is:
+```text
+Action Detected
+      |
+      v
+Priority Assessment
+      |
+      v
+Recommendation Generated
+      |
+      v
+Human Review (when required)
+      |
+      v
+Authorized Action
+      |
+      v
+Completion / Dismissal
+      |
+      v
+Audit Record
+```
 
-1. API routes receive and validate requests.
-2. Authentication establishes actor identity.
-3. Authorization enforces resident and agency scope.
-4. Domain services apply business rules.
-5. Repository adapters persist changes.
-6. Audit and outbox mechanisms record consequential activity.
-7. Workers process authorized asynchronous tasks.
+Action prioritization is intended to support workflow organization. It must not independently determine benefit eligibility, remove procedural rights, or substitute for authorized human decision-making.
 
-Actual implementation and deployment configuration must be verified against the repository before relying on any individual capability.
+### Integration requirements
 
-## 6. Resident-centered operating principles
+The Action Intelligence Engine requires verification of:
 
-BEAST 3.0 is designed around the following principles:
+- Service interfaces.
+- Database persistence.
+- Prisma Client generation.
+- Action lifecycle transitions.
+- Audit event integrity.
+- Deadline event ingestion.
+- Resident ownership enforcement.
+- Duplicate-event handling.
+- Automated tests.
+
+## 7. Database and Persistence
+
+PostgreSQL provides the intended persistent data layer.
+
+Prisma provides the object-relational mapping layer.
+
+The schema includes models for:
+
+- Application cases.
+- Consent records.
+- Agency notices.
+- Resident obligations.
+- Event outbox records.
+- Audit logs.
+- FSSA applications.
+- Resident actions.
+- Action recommendations.
+- Action lifecycle transitions.
+- Action audit events.
+- Processed outbox events.
+
+### Transactional and idempotent processing
+
+The outbox architecture is intended to prevent duplicate processing and preserve traceability across asynchronous operations.
+
+The processed-event record includes:
+
+- Outbox identifier.
+- Idempotency digest.
+- Event kind.
+- Processing timestamp.
+
+The processing implementation must be tested for concurrent duplicate deliveries, database failures, and retry behavior before production use.
+
+## 8. Security and Access Control
+
+The project emphasizes:
+
+- JOSE-based authentication.
+- Role-based authorization.
+- Resident ownership enforcement.
+- Agency-scoped access boundaries.
+- Data minimization.
+- Secure secret management.
+- Audit logging.
+- Controlled administrative privileges.
+
+Authentication establishes the identity of an actor. Authorization must separately determine whether that actor may access or modify a particular resource.
+
+Sensitive resident information should not be exposed through unrestricted logs or error responses.
+
+Production use requires security assessment, privacy review, access-control testing, and applicable legal review.
+
+## 9. Resident-Centered Operating Principles
 
 **Dignity:** Residents should be treated as people with rights and needs, not merely as administrative records.
 
@@ -181,37 +290,67 @@ BEAST 3.0 is designed around the following principles:
 
 **Privacy:** Resident information should be protected through scoped authorization and data minimization.
 
-**Procedural fairness:** Residents should retain access to applicable review and appeal processes.
+**Procedural fairness:** Applicable review and appeal processes must remain available.
 
 **Continuity:** Technical failures should not silently erase resident requests or prevent appropriate follow-up.
 
-## 7. Security and governance
+## 10. Phase 9 — Unified Resident Case Management and Service Coordination
 
-The project is being developed with an emphasis on:
+Phase 9 is the proposed next development milestone.
 
-- Role-based access controls.
-- Resident ownership enforcement.
-- Agency-scoped authorization.
-- Secure authentication.
-- Audit logging.
-- Data minimization.
-- Idempotent asynchronous processing.
-- Controlled administrative privileges.
-- Secure secret management.
+Its objective is to connect resident protection capabilities with a coordinated case-management architecture.
 
-Production deployment requires additional security review, privacy review, legal review, and verification of all access-control boundaries.
+### Planned development objectives
 
-No feature should be treated as legally compliant solely because it has been implemented in software.
+1. Establish a unified resident case record.
+2. Connect resident events to case workflows.
+3. Introduce service-plan coordination.
+4. Track referrals and provider responses.
+5. Establish case ownership and assignment rules.
+6. Define interagency coordination boundaries.
+7. Improve resident-facing case status visibility.
+8. Establish service-level monitoring.
+9. Connect case history to authorized audit timelines.
+10. Introduce end-to-end workflow tests.
 
-## 8. Development environment
+### Expected architectural direction
+
+```text
+Resident Profile
+       |
+       v
+Unified Case Record
+       |
+       v
+Resident Service Plan
+       |
+       +-------------------+
+       |                   |
+       v                   v
+Benefits Workflow     Service Referrals
+       |                   |
+       v                   v
+Administrative       Provider Coordination
+Tracking                   |
+       |                   |
+       +---------+---------+
+                 |
+                 v
+          Resident Timeline
+                 |
+                 v
+          Authorized Audit
+```
+
+This is a proposed architecture, not a claim that all components currently exist.
+
+## 11. Development Environment
 
 ### Prerequisites
 
-Verify the versions required by the repository's `package.json` and deployment configuration.
+Install the versions supported by the current repository configuration:
 
-The documented development stack includes:
-
-- Node.js 22 or the repository's currently supported version.
+- Node.js.
 - npm.
 - PostgreSQL.
 - Redis.
@@ -235,131 +374,76 @@ npm ci
 
 Use the repository's environment example and configuration documentation.
 
-Do not commit production credentials, database passwords, signing keys, or API secrets.
+Never commit production credentials, database passwords, signing keys, or API secrets.
 
-### Generate Prisma client
+### Validate Prisma
 
-If configured in the package scripts:
+```bash
+npx prisma validate
+```
+
+### Generate Prisma Client
 
 ```bash
 npm run prisma:generate
 ```
 
-### Run database migrations
-
-Use the repository's configured migration command after reviewing the migration files and confirming the target database.
-
-### Validate the project
-
-```bash
-npm run typecheck
-npm test
-```
-
-If a build script exists:
+### Build TypeScript
 
 ```bash
 npm run build
 ```
 
-## 9. Testing and quality assurance
+### Run tests
 
-The project should be validated through:
-
-- TypeScript compilation.
-- Automated unit tests.
-- Integration tests.
-- API authorization tests.
-- Resident ownership tests.
-- Database migration tests.
-- Queue recovery tests.
-- Audit persistence tests.
-- Security testing.
-- Accessibility testing.
-
-A source file or test file being present does not establish that its behavior has passed validation.
-
-## 10. Development roadmap
-
-### Phase 8 — Resident Protection & Administrative Resilience
-
-<text>Authored; validation and integration pending.</text>
-
-Focus:
-
-- Consent lifecycle.
-- Resident rights.
-- Appeal coordination.
-- Action explanations.
-- Continuity risk.
-- Notification preferences.
-- Dead-letter recovery.
-- Audit correlation.
-- Resident events.
-
-### Phase 9 — Unified Resident Case Management & Service Coordination
-
-Proposed next development milestone.
-
-Planned objectives:
-
-1. Establish a unified resident case record.
-2. Connect resident events to case workflows.
-3. Introduce service-plan coordination.
-4. Track referrals and service-provider responses.
-5. Establish case ownership and assignment rules.
-6. Add interagency coordination boundaries.
-7. Improve resident-facing case status visibility.
-8. Establish service-level monitoring.
-9. Connect case history to authorized audit timelines.
-10. Introduce end-to-end workflow tests.
-
-Phase 9 should build on the resident protections established in Phase 8.
-
-## 11. Project structure
-
-The following represents the documented architectural areas, not a guarantee that every directory is present in the current checkout.
-
-```text
-fssa-auto-apply/
-├── docs/
-│   ├── phase8-architecture.md
-│   └── phase8-readiness.md
-├── prisma/
-├── src/
-│   ├── contracts/
-│   ├── routes/
-│   ├── services/
-│   ├── config/
-│   ├── crypto/
-│   ├── db/
-│   ├── index.ts
-│   └── worker.ts
-├── tests/
-├── package.json
-└── README.md
+```bash
+npm test
 ```
 
-## 12. Project governance and responsible use
+Use the configured database migration command only after reviewing the migration files and confirming the target database.
 
-BEAST 3.0 is intended to support resident wellbeing and responsible administrative modernization.
+## 12. Quality Assurance and Release Gates
+
+Before a development milestone is considered complete, verify:
+
+- [ ] Prisma schema validation.
+- [ ] Prisma Client generation.
+- [ ] TypeScript compilation.
+- [ ] Database migration compatibility.
+- [ ] Unit tests.
+- [ ] Integration tests.
+- [ ] API authorization tests.
+- [ ] Resident ownership tests.
+- [ ] Outbox idempotency tests.
+- [ ] Queue recovery tests.
+- [ ] Audit persistence tests.
+- [ ] Security review.
+- [ ] Privacy review.
+- [ ] Accessibility review.
+- [ ] Deployment verification.
+
+A successful build alone does not establish production readiness.
+
+## 13. Governance and Responsible Use
+
+BEAST 3.0 is an independent development project maintained by New World Order Health and WellBeing Ministries DAO, LLC.
 
 The project does not claim:
 
 - Official ownership or endorsement by Indiana FSSA.
 - Authority to make government eligibility determinations.
-- Automatic approval of benefits.
+- Automatic approval of public benefits.
 - Replacement of statutory administrative procedures.
 - Completed security or legal certification.
 - Production readiness without validation.
 
-Government integrations must be authorized by the relevant agencies and governed by applicable law, privacy requirements, and agreements.
+Government integrations must be authorized by the relevant agencies and governed by applicable law, privacy requirements, and formal agreements.
 
-## 13. Project objective
+## 14. Long-Term Objective
 
-The long-term goal is to develop an integrated, modular, resident-centered government services architecture capable of coordinating information and administrative workflows across authorized service providers.
+The long-term objective is to develop an integrated, modular, resident-centered government services architecture capable of coordinating information and administrative workflows across authorized service providers.
 
-The system should help make public-service processes:
+The system is intended to help make public-service processes:
 
 - More understandable.
 - More accountable.
@@ -368,10 +452,11 @@ The system should help make public-service processes:
 - More coordinated.
 - More respectful of resident dignity.
 
-**BEAST 3.0 — Building a Higher Standard of Wellbeing for Indiana Residents.**
-
 ---
 
 **Maintained by:** New World Order Health and WellBeing Ministries DAO, LLC  
+**Platform:** BEAST 3.0  
 **Repository:** https://github.com/Pat333-ux/fssa-auto-apply  
-**Development status:** Active development
+**Development status:** Active development — integration and validation required
+
+**BEAST 3.0 — Building a Higher Standard of Wellbeing for Indiana Residents.**
