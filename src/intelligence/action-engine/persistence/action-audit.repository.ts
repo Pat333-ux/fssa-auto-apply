@@ -11,7 +11,7 @@ import {
 
 import type {
   ActionAuditEvent
-} from "../types";
+} from "../types.js";
 
 export interface PersistentAuditRecord {
   event: ActionAuditEvent;
