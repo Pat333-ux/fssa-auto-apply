@@ -1,8 +1,15 @@
-import { createHmac } from "node:crypto";
+import {
+  createHmac,
+  randomUUID
+} from "node:crypto";
+
 import type { PrismaClient } from "@prisma/client";
 import { ActionEngineService } from "../intelligence/action-engine/service.js";
 
-export type OutboxEventKind = "OVERDUE" | "72H_REMINDER" | "REDETERMINATION";
+export type OutboxEventKind =
+  | "OVERDUE"
+  | "72H_REMINDER"
+  | "REDETERMINATION";
 
 export interface OutboxRecord {
   id: string;
@@ -19,19 +26,47 @@ export class ActionEventProcessor {
     private readonly db: PrismaClient,
     private readonly engine: ActionEngineService,
     private readonly hmacSecret: string,
-  ) {}
-
-  private scrubKey(rawKey: string): string {
-    return createHmac("sha256", this.hmacSecret).update(rawKey).digest("hex");
+  ) {
+    if (
+      !hmacSecret ||
+      Buffer.byteLength(hmacSecret) < 32
+    ) {
+      throw new Error(
+        "Outbox HMAC secret must contain at least 32 bytes"
+      );
+    }
   }
 
-  public async processOutboxRecord(record: OutboxRecord): Promise<{ status: "processed" | "duplicate" }> {
-    const keyDigest = this.scrubKey(record.idempotencyKey);
+  private scrubKey(rawKey: string): string {
+    return createHmac("sha256", this.hmacSecret)
+      .update(rawKey)
+      .digest("hex");
+  }
 
-    const existing = await this.db.processedOutboxEvent.findUnique({
-      where: { keyDigest },
-      select: { id: true },
-    });
+  public async processOutboxRecord(
+    record: OutboxRecord
+  ): Promise<{
+    status: "processed" | "duplicate";
+  }> {
+    if (
+      !record.id ||
+      !record.idempotencyKey ||
+      !record.residentId ||
+      !record.obligationId ||
+      !Number.isFinite(Date.parse(record.dueAtIso))
+    ) {
+      throw new Error("Invalid outbox record");
+    }
+
+    const keyDigest = this.scrubKey(
+      record.idempotencyKey
+    );
+
+    const existing =
+      await this.db.processedOutboxEvent.findUnique({
+        where: { keyDigest },
+        select: { id: true },
+      });
 
     if (existing) {
       return { status: "duplicate" };
@@ -48,6 +83,7 @@ export class ActionEventProcessor {
 
     await this.db.processedOutboxEvent.create({
       data: {
+        id: randomUUID(),
         outboxId: record.id,
         keyDigest,
         kind: record.kind,
