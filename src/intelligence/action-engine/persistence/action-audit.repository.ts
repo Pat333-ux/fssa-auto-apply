@@ -11,7 +11,8 @@ import {
 } from "@prisma/client";
 
 import type {
-  ActionAuditEvent
+  ActionAuditEvent,
+  ActionStatus
 } from "../types.js";
 
 export interface PersistentAuditRecord {
@@ -79,49 +80,18 @@ export class ActionAuditRepository {
     };
   }
 
-  /**
-   * Recursively sorts object keys so that JSONB key ordering
-   * cannot change the HMAC representation during verification.
-   */
-  private canonicalize(value: unknown): unknown {
-    if (Array.isArray(value)) {
-      return value.map((item) =>
-        this.canonicalize(item)
-      );
-    }
-
-    if (value !== null && typeof value === "object") {
-      const entries = Object.entries(
-        value as Record<string, unknown>
-      ).sort(([left], [right]) =>
-        left.localeCompare(right)
-      );
-
-      return Object.fromEntries(
-        entries.map(([key, nested]) => [
-          key,
-          this.canonicalize(nested)
-        ])
-      );
-    }
-
-    return value;
-  }
-
   private createHash(
     event: ActionAuditEvent,
     sequence: number,
     previousHash: string,
     recordedAt: string
   ): string {
-    const payload = JSON.stringify(
-      this.canonicalize({
-        event,
-        sequence,
-        previousHash,
-        recordedAt
-      })
-    );
+    const payload = JSON.stringify({
+      event,
+      sequence,
+      previousHash,
+      recordedAt
+    });
 
     return createHmac(
       "sha256",
@@ -139,27 +109,27 @@ export class ActionAuditRepository {
       actionId: record.actionId,
       eventType:
         record.eventType as ActionAuditEvent["eventType"],
-      actorType:
-        record.actorType as ActionAuditEvent["actorType"],
-      occurredAt: record.occurredAt.toISOString(),
-      ...(record.actorId !== null
-        ? { actorReference: record.actorId }
-        : {}),
-      ...(record.previousStatus !== null
+      ...(record.previousStatus
         ? {
             previousStatus:
-              record.previousStatus as ActionAuditEvent["previousStatus"]
+              record.previousStatus as ActionStatus
           }
         : {}),
-      ...(record.newStatus !== null
+      ...(record.newStatus
         ? {
             newStatus:
-              record.newStatus as ActionAuditEvent["newStatus"]
+              record.newStatus as ActionStatus
           }
+        : {}),
+      actorType:
+        record.actorType as ActionAuditEvent["actorType"],
+      ...(record.actorId !== null
+        ? { actorReference: record.actorId }
         : {}),
       ...(record.reason !== null
         ? { reason: record.reason }
         : {}),
+      occurredAt: record.occurredAt.toISOString(),
       ...(record.metadata !== null
         ? {
             metadata:
@@ -182,6 +152,7 @@ export class ActionAuditRepository {
     now: Date = new Date()
   ): Promise<PersistentAuditRecord> {
     if (
+      !event ||
       !event.eventId?.trim() ||
       !event.actionId?.trim() ||
       !event.eventType ||
@@ -197,6 +168,13 @@ export class ActionAuditRepository {
       !event.actorReference.trim()
     ) {
       throw new Error("Invalid audit actor reference");
+    }
+
+    if (
+      event.reason !== undefined &&
+      !event.reason.trim()
+    ) {
+      throw new Error("Invalid audit event reason");
     }
 
     const recordedAt = now.toISOString();
@@ -277,9 +255,9 @@ export class ActionAuditRepository {
                   occurredAt: new Date(event.occurredAt),
                   reason: event.reason ?? null,
                   metadata:
-                    event.metadata === undefined
-                      ? undefined
-                      : event.metadata as Prisma.InputJsonValue,
+                    event.metadata !== undefined
+                      ? event.metadata as Prisma.InputJsonValue
+                      : Prisma.JsonNull,
                   previousHash,
                   hash: eventHash,
                   createdAt: new Date(recordedAt)
@@ -387,7 +365,8 @@ export class ActionAuditRepository {
         };
       }
 
-      const event = this.mapRecord(record).event;
+      const event =
+        this.mapRecord(record).event;
 
       const expectedHash = this.createHash(
         event,
@@ -396,15 +375,11 @@ export class ActionAuditRepository {
         record.createdAt.toISOString()
       );
 
-      const expected = Buffer.from(
-        expectedHash,
-        "hex"
-      );
+      const expected =
+        Buffer.from(expectedHash, "hex");
 
-      const actual = Buffer.from(
-        record.hash,
-        "hex"
-      );
+      const actual =
+        Buffer.from(record.hash, "hex");
 
       if (
         expected.length !== actual.length ||
