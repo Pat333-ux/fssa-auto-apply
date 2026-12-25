@@ -1,6 +1,7 @@
 
 import {
   createHmac,
+  randomUUID,
   timingSafeEqual
 } from "node:crypto";
 
@@ -27,8 +28,22 @@ export interface ActionAuditRepositoryConfig {
   maxTransactionRetries?: number;
 }
 
-type StoredAuditEvent =
-  Prisma.ActionAuditEventGetPayload<Record<string, never>>;
+type StoredAuditEvent = {
+  eventId: string;
+  actionId: string;
+  sequence: number;
+  eventType: string;
+  actorType: string;
+  actorId: string | null;
+  previousStatus: string | null;
+  newStatus: string | null;
+  occurredAt: Date;
+  reason: string | null;
+  metadata: Prisma.JsonValue | null;
+  previousHash: string | null;
+  hash: string;
+  createdAt: Date;
+};
 
 export class ActionAuditRepository {
   private readonly prisma: PrismaClient;
@@ -56,100 +71,66 @@ export class ActionAuditRepository {
       );
     }
 
-    const retries = config.maxTransactionRetries ?? 3;
-
-    if (
-      !Number.isInteger(retries) ||
-      retries < 0
-    ) {
-      throw new Error(
-        "Maximum transaction retries must be a non-negative integer"
-      );
-    }
-
     this.prisma = prisma;
     this.config = {
       ...config,
-      maxTransactionRetries: retries
+      maxTransactionRetries:
+        config.maxTransactionRetries ?? 3
     };
   }
 
   /**
-   * Produce a deterministic representation of event metadata.
-   * This prevents object-property ordering from changing an HMAC.
+   * Recursively sorts object keys so that JSONB key ordering
+   * cannot change the HMAC representation during verification.
    */
-  private normalizeMetadata(
-    metadata: ActionAuditEvent["metadata"]
-  ): ActionAuditEvent["metadata"] {
-    if (!metadata) {
-      return undefined;
+  private canonicalize(value: unknown): unknown {
+    if (Array.isArray(value)) {
+      return value.map((item) =>
+        this.canonicalize(item)
+      );
     }
 
-    return Object.fromEntries(
-      Object.entries(metadata).sort(
-        ([left], [right]) => left.localeCompare(right)
-      )
-    );
+    if (value !== null && typeof value === "object") {
+      const entries = Object.entries(
+        value as Record<string, unknown>
+      ).sort(([left], [right]) =>
+        left.localeCompare(right)
+      );
+
+      return Object.fromEntries(
+        entries.map(([key, nested]) => [
+          key,
+          this.canonicalize(nested)
+        ])
+      );
+    }
+
+    return value;
   }
 
-  /**
-   * Normalize the event before hashing and persistence.
-   * The same normalized event is reconstructed during verification.
-   */
-  private normalizeEvent(
-    event: ActionAuditEvent
-  ): ActionAuditEvent {
-    return {
-      eventId: event.eventId,
-      actionId: event.actionId,
-      eventType: event.eventType,
-      actorType: event.actorType,
-      ...(event.actorReference !== undefined
-        ? { actorReference: event.actorReference }
-        : {}),
-      ...(event.previousStatus !== undefined
-        ? { previousStatus: event.previousStatus }
-        : {}),
-      ...(event.newStatus !== undefined
-        ? { newStatus: event.newStatus }
-        : {}),
-      ...(event.reason !== undefined
-        ? { reason: event.reason }
-        : {}),
-      occurredAt: new Date(event.occurredAt).toISOString(),
-      ...(event.metadata !== undefined
-        ? { metadata: this.normalizeMetadata(event.metadata) }
-        : {})
-    };
-  }
-
-  /**
-   * HMAC-SHA256 over the normalized event and chain metadata.
-   */
   private createHash(
     event: ActionAuditEvent,
     sequence: number,
     previousHash: string,
     recordedAt: string
   ): string {
-    const payload = JSON.stringify({
-      event: this.normalizeEvent(event),
-      sequence,
-      previousHash,
-      recordedAt
-    });
+    const payload = JSON.stringify(
+      this.canonicalize({
+        event,
+        sequence,
+        previousHash,
+        recordedAt
+      })
+    );
 
     return createHmac(
       "sha256",
       this.config.hmacSecret
     )
-      .update(payload, "utf8")
+      .update(payload)
       .digest("hex");
   }
 
-  /**
-   * Reconstruct the shared event contract from a database record.
-   */
   private mapRecord(
     record: StoredAuditEvent
   ): PersistentAuditRecord {
@@ -160,6 +141,7 @@ export class ActionAuditRepository {
         record.eventType as ActionAuditEvent["eventType"],
       actorType:
         record.actorType as ActionAuditEvent["actorType"],
+      occurredAt: record.occurredAt.toISOString(),
       ...(record.actorId !== null
         ? { actorReference: record.actorId }
         : {}),
@@ -175,7 +157,6 @@ export class ActionAuditRepository {
               record.newStatus as ActionAuditEvent["newStatus"]
           }
         : {}),
-      occurredAt: record.occurredAt.toISOString(),
       ...(record.reason !== null
         ? { reason: record.reason }
         : {}),
@@ -196,34 +177,31 @@ export class ActionAuditRepository {
     };
   }
 
-  /**
-   * Validate and persist one immutable audit event.
-   */
   async append(
     event: ActionAuditEvent,
     now: Date = new Date()
   ): Promise<PersistentAuditRecord> {
     if (
-      !event ||
-      typeof event.eventId !== "string" ||
-      !event.eventId.trim() ||
-      typeof event.actionId !== "string" ||
-      !event.actionId.trim() ||
+      !event.eventId?.trim() ||
+      !event.actionId?.trim() ||
       !event.eventType ||
       !event.actorType ||
-      (event.actorReference !== undefined &&
-        !event.actorReference.trim()) ||
-      (event.reason !== undefined &&
-        !event.reason.trim()) ||
       !Number.isFinite(Date.parse(event.occurredAt)) ||
       !Number.isFinite(now.getTime())
     ) {
       throw new Error("Invalid audit event");
     }
 
-    const normalizedEvent = this.normalizeEvent(event);
+    if (
+      event.actorReference !== undefined &&
+      !event.actorReference.trim()
+    ) {
+      throw new Error("Invalid audit actor reference");
+    }
+
     const recordedAt = now.toISOString();
-    const maxRetries = this.config.maxTransactionRetries ?? 3;
+    const maxRetries =
+      this.config.maxTransactionRetries ?? 3;
 
     for (
       let attempt = 0;
@@ -236,7 +214,7 @@ export class ActionAuditRepository {
             const duplicate =
               await transaction.actionAuditEvent.findUnique({
                 where: {
-                  eventId: normalizedEvent.eventId
+                  eventId: event.eventId
                 }
               });
 
@@ -249,12 +227,13 @@ export class ActionAuditRepository {
             const actionCount =
               await transaction.actionAuditEvent.count({
                 where: {
-                  actionId: normalizedEvent.actionId
+                  actionId: event.actionId
                 }
               });
 
             if (
-              actionCount >= this.config.maxRecordsPerAction
+              actionCount >=
+              this.config.maxRecordsPerAction
             ) {
               throw new Error(
                 "Maximum audit records reached for action"
@@ -268,11 +247,14 @@ export class ActionAuditRepository {
                 }
               });
 
-            const sequence = (latest?.sequence ?? 0) + 1;
-            const previousHash = latest?.hash ?? "GENESIS";
+            const sequence =
+              (latest?.sequence ?? 0) + 1;
+
+            const previousHash =
+              latest?.hash ?? "GENESIS";
 
             const eventHash = this.createHash(
-              normalizedEvent,
+              event,
               sequence,
               previousHash,
               recordedAt
@@ -281,25 +263,23 @@ export class ActionAuditRepository {
             const created =
               await transaction.actionAuditEvent.create({
                 data: {
-                  id: crypto.randomUUID(),
-                  eventId: normalizedEvent.eventId,
-                  actionId: normalizedEvent.actionId,
+                  id: randomUUID(),
+                  eventId: event.eventId,
+                  actionId: event.actionId,
                   sequence,
-                  eventType: normalizedEvent.eventType,
-                  actorType: normalizedEvent.actorType,
-                  actorId:
-                    normalizedEvent.actorReference ?? null,
+                  eventType: event.eventType,
+                  actorType: event.actorType,
+                  actorId: event.actorReference ?? null,
                   previousStatus:
-                    normalizedEvent.previousStatus ?? null,
+                    event.previousStatus ?? null,
                   newStatus:
-                    normalizedEvent.newStatus ?? null,
-                  occurredAt: new Date(
-                    normalizedEvent.occurredAt
-                  ),
-                  reason: normalizedEvent.reason ?? null,
-                  metadata: normalizedEvent.metadata
-                    ? normalizedEvent.metadata as Prisma.InputJsonValue
-                    : undefined,
+                    event.newStatus ?? null,
+                  occurredAt: new Date(event.occurredAt),
+                  reason: event.reason ?? null,
+                  metadata:
+                    event.metadata === undefined
+                      ? undefined
+                      : event.metadata as Prisma.InputJsonValue,
                   previousHash,
                   hash: eventHash,
                   createdAt: new Date(recordedAt)
@@ -315,7 +295,8 @@ export class ActionAuditRepository {
         );
       } catch (error) {
         const retryable =
-          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error instanceof
+            Prisma.PrismaClientKnownRequestError &&
           error.code === "P2034";
 
         if (!retryable || attempt === maxRetries) {
@@ -329,14 +310,13 @@ export class ActionAuditRepository {
     );
   }
 
-  /**
-   * Retrieve audit records for one action.
-   */
   async getByAction(
     actionId: string
   ): Promise<PersistentAuditRecord[]> {
     if (!actionId.trim()) {
-      throw new Error("Action identifier is required");
+      throw new Error(
+        "Action identifier is required"
+      );
     }
 
     const records =
@@ -350,9 +330,6 @@ export class ActionAuditRepository {
     );
   }
 
-  /**
-   * Retrieve the complete audit history.
-   */
   async getAll(): Promise<PersistentAuditRecord[]> {
     const records =
       await this.prisma.actionAuditEvent.findMany({
@@ -364,9 +341,6 @@ export class ActionAuditRepository {
     );
   }
 
-  /**
-   * Retrieve the most recent audit record.
-   */
   async getLatest(): Promise<
     PersistentAuditRecord | undefined
   > {
@@ -380,9 +354,6 @@ export class ActionAuditRepository {
       : undefined;
   }
 
-  /**
-   * Verify the complete global audit hash chain.
-   */
   async verifyChain(): Promise<{
     valid: boolean;
     verifiedRecords: number;
@@ -416,15 +387,6 @@ export class ActionAuditRepository {
         };
       }
 
-      if (!/^[a-f0-9]{64}$/i.test(record.hash)) {
-        return {
-          valid: false,
-          verifiedRecords: index,
-          failedSequence: record.sequence,
-          error: "Audit record contains an invalid hash"
-        };
-      }
-
       const event = this.mapRecord(record).event;
 
       const expectedHash = this.createHash(
@@ -434,8 +396,15 @@ export class ActionAuditRepository {
         record.createdAt.toISOString()
       );
 
-      const expected = Buffer.from(expectedHash, "hex");
-      const actual = Buffer.from(record.hash, "hex");
+      const expected = Buffer.from(
+        expectedHash,
+        "hex"
+      );
+
+      const actual = Buffer.from(
+        record.hash,
+        "hex"
+      );
 
       if (
         expected.length !== actual.length ||
