@@ -15,57 +15,57 @@
  * - Workflow orchestration
  */
 
-export * from "./types";
+export * from "./types.js";
 
 export {
   PriorityEngine
-} from "./priority-engine";
+} from "./priority-engine.js";
 
 export type {
   PriorityEngineConfig
-} from "./priority-engine";
+} from "./priority-engine.js";
 
 export {
   RecommendationEngine
-} from "./recommendation-engine";
+} from "./recommendation-engine.js";
 
 export type {
   RecommendationContext,
   RecommendationEngineConfig
-} from "./recommendation-engine";
+} from "./recommendation-engine.js";
 
 export {
   ActionValidator
-} from "./action-validator";
+} from "./action-validator.js";
 
 export type {
   ValidationResult
-} from "./action-validator";
+} from "./action-validator.js";
 
 export {
   ActionLifecycleManager
-} from "./action-lifecycle";
+} from "./action-lifecycle.js";
 
 export type {
-  LifecycleTransition,
-  LifecycleResult
-} from "./action-lifecycle";
+  ActionTransitionRequest,
+  ActionTransitionResult
+} from "./action-lifecycle.js";
 
 export {
   ActionAuditEngine
-} from "./action-audit";
+} from "./action-audit.js";
 
 export type {
   AuditRecord,
   AuditVerificationResult,
   AuditEngineConfig
-} from "./action-audit";
+} from "./action-audit.js";
 
 export {
   ActionOrchestrator
-} from "./action-orchestrator";
+} from "./action-orchestrator.js";
 
 export type {
   OrchestratorConfig,
   ProcessActionRequest
-} from "./action-orchestrator";
+} from "./action-orchestrator.js";
