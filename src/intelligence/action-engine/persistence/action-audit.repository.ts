@@ -83,22 +83,7 @@ export class ActionAuditRepository {
   }
 
   private mapRecord(
-    record: {
-      eventId: string;
-      actionId: string;
-      sequence: number;
-      eventType: string;
-      actorType: string;
-      actorId: string | null;
-      previousStatus: string | null;
-      newStatus: string | null;
-      occurredAt: Date;
-      reason: string | null;
-      metadata: Prisma.JsonValue | null;
-      previousHash: string | null;
-      hash: string;
-      createdAt: Date;
-    }
+    record: Prisma.ActionAuditEventGetPayload<Record<string, never>>
   ): PersistentAuditRecord {
     const metadata =
       record.metadata !== null &&
@@ -120,18 +105,6 @@ export class ActionAuditRepository {
       occurredAt: record.occurredAt.toISOString(),
       ...(record.actorId !== null
         ? { actorReference: record.actorId }
-        : {}),
-      ...(record.previousStatus !== null
-        ? {
-            previousStatus:
-              record.previousStatus as ActionAuditEvent["previousStatus"]
-          }
-        : {}),
-      ...(record.newStatus !== null
-        ? {
-            newStatus:
-              record.newStatus as ActionAuditEvent["newStatus"]
-          }
         : {}),
       ...(record.reason !== null
         ? { reason: record.reason }
@@ -250,15 +223,12 @@ export class ActionAuditRepository {
                   eventType: event.eventType,
                   actorType: event.actorType,
                   actorId: event.actorReference ?? null,
-                  previousStatus:
-                    event.previousStatus ?? null,
-                  newStatus:
-                    event.newStatus ?? null,
                   occurredAt: new Date(event.occurredAt),
                   reason: event.reason ?? null,
-                  metadata: event.metadata
-                    ? event.metadata as Prisma.InputJsonValue
-                    : undefined,
+                  metadata:
+                    event.metadata !== undefined
+                      ? event.metadata as Prisma.InputJsonValue
+                      : undefined,
                   previousHash,
                   hash: eventHash,
                   createdAt: new Date(recordedAt)
