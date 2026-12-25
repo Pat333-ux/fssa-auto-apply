@@ -1,4 +1,3 @@
-
 import {
   createHmac,
   randomUUID,
@@ -11,8 +10,7 @@ import {
 } from "@prisma/client";
 
 import type {
-  ActionAuditEvent,
-  ActionStatus
+  ActionAuditEvent
 } from "../types.js";
 
 export interface PersistentAuditRecord {
@@ -28,23 +26,6 @@ export interface ActionAuditRepositoryConfig {
   maxRecordsPerAction: number;
   maxTransactionRetries?: number;
 }
-
-type StoredAuditEvent = {
-  eventId: string;
-  actionId: string;
-  sequence: number;
-  eventType: string;
-  actorType: string;
-  actorId: string | null;
-  previousStatus: string | null;
-  newStatus: string | null;
-  occurredAt: Date;
-  reason: string | null;
-  metadata: Prisma.JsonValue | null;
-  previousHash: string | null;
-  hash: string;
-  createdAt: Date;
-};
 
 export class ActionAuditRepository {
   private readonly prisma: PrismaClient;
@@ -102,39 +83,61 @@ export class ActionAuditRepository {
   }
 
   private mapRecord(
-    record: StoredAuditEvent
+    record: {
+      eventId: string;
+      actionId: string;
+      sequence: number;
+      eventType: string;
+      actorType: string;
+      actorId: string | null;
+      previousStatus: string | null;
+      newStatus: string | null;
+      occurredAt: Date;
+      reason: string | null;
+      metadata: Prisma.JsonValue | null;
+      previousHash: string | null;
+      hash: string;
+      createdAt: Date;
+    }
   ): PersistentAuditRecord {
+    const metadata =
+      record.metadata !== null &&
+      typeof record.metadata === "object" &&
+      !Array.isArray(record.metadata)
+        ? record.metadata as Record<
+            string,
+            string | number | boolean | null
+          >
+        : undefined;
+
     const event: ActionAuditEvent = {
       eventId: record.eventId,
       actionId: record.actionId,
       eventType:
         record.eventType as ActionAuditEvent["eventType"],
-      ...(record.previousStatus
-        ? {
-            previousStatus:
-              record.previousStatus as ActionStatus
-          }
-        : {}),
-      ...(record.newStatus
-        ? {
-            newStatus:
-              record.newStatus as ActionStatus
-          }
-        : {}),
       actorType:
         record.actorType as ActionAuditEvent["actorType"],
+      occurredAt: record.occurredAt.toISOString(),
       ...(record.actorId !== null
         ? { actorReference: record.actorId }
+        : {}),
+      ...(record.previousStatus !== null
+        ? {
+            previousStatus:
+              record.previousStatus as ActionAuditEvent["previousStatus"]
+          }
+        : {}),
+      ...(record.newStatus !== null
+        ? {
+            newStatus:
+              record.newStatus as ActionAuditEvent["newStatus"]
+          }
         : {}),
       ...(record.reason !== null
         ? { reason: record.reason }
         : {}),
-      occurredAt: record.occurredAt.toISOString(),
-      ...(record.metadata !== null
-        ? {
-            metadata:
-              record.metadata as ActionAuditEvent["metadata"]
-          }
+      ...(metadata !== undefined
+        ? { metadata }
         : {})
     };
 
@@ -174,7 +177,7 @@ export class ActionAuditRepository {
       event.reason !== undefined &&
       !event.reason.trim()
     ) {
-      throw new Error("Invalid audit event reason");
+      throw new Error("Invalid audit reason");
     }
 
     const recordedAt = now.toISOString();
@@ -210,8 +213,7 @@ export class ActionAuditRepository {
               });
 
             if (
-              actionCount >=
-              this.config.maxRecordsPerAction
+              actionCount >= this.config.maxRecordsPerAction
             ) {
               throw new Error(
                 "Maximum audit records reached for action"
@@ -254,10 +256,9 @@ export class ActionAuditRepository {
                     event.newStatus ?? null,
                   occurredAt: new Date(event.occurredAt),
                   reason: event.reason ?? null,
-                  metadata:
-                    event.metadata !== undefined
-                      ? event.metadata as Prisma.InputJsonValue
-                      : Prisma.JsonNull,
+                  metadata: event.metadata
+                    ? event.metadata as Prisma.InputJsonValue
+                    : undefined,
                   previousHash,
                   hash: eventHash,
                   createdAt: new Date(recordedAt)
@@ -273,8 +274,7 @@ export class ActionAuditRepository {
         );
       } catch (error) {
         const retryable =
-          error instanceof
-            Prisma.PrismaClientKnownRequestError &&
+          error instanceof Prisma.PrismaClientKnownRequestError &&
           error.code === "P2034";
 
         if (!retryable || attempt === maxRetries) {
@@ -292,9 +292,7 @@ export class ActionAuditRepository {
     actionId: string
   ): Promise<PersistentAuditRecord[]> {
     if (!actionId.trim()) {
-      throw new Error(
-        "Action identifier is required"
-      );
+      throw new Error("Action identifier is required");
     }
 
     const records =
@@ -365,8 +363,7 @@ export class ActionAuditRepository {
         };
       }
 
-      const event =
-        this.mapRecord(record).event;
+      const event = this.mapRecord(record).event;
 
       const expectedHash = this.createHash(
         event,
@@ -375,11 +372,15 @@ export class ActionAuditRepository {
         record.createdAt.toISOString()
       );
 
-      const expected =
-        Buffer.from(expectedHash, "hex");
+      const expected = Buffer.from(
+        expectedHash,
+        "hex"
+      );
 
-      const actual =
-        Buffer.from(record.hash, "hex");
+      const actual = Buffer.from(
+        record.hash,
+        "hex"
+      );
 
       if (
         expected.length !== actual.length ||
