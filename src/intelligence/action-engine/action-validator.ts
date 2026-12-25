@@ -1,10 +1,10 @@
 
-import {
+import type {
   ActionCategory,
   ActionPriority,
   ActionStatus,
-  ResidentAction
-} from "./types";
+  ResidentAction,
+} from "./types.js";
 
 export interface ValidationResult {
   valid: boolean;
@@ -12,7 +12,7 @@ export interface ValidationResult {
   warnings: string[];
 }
 
-const VALID_CATEGORIES: ActionCategory[] = [
+const VALID_CATEGORIES: readonly ActionCategory[] = [
   "APPLICATION",
   "DOCUMENTATION",
   "VERIFICATION",
@@ -21,17 +21,17 @@ const VALID_CATEGORIES: ActionCategory[] = [
   "AGENCY_NOTICE",
   "BENEFIT_RENEWAL",
   "RESIDENT_SUPPORT",
-  "OTHER"
+  "OTHER",
 ];
 
-const VALID_PRIORITIES: ActionPriority[] = [
+const VALID_PRIORITIES: readonly ActionPriority[] = [
   "CRITICAL",
   "HIGH",
   "NORMAL",
-  "LOW"
+  "LOW",
 ];
 
-const VALID_STATUSES: ActionStatus[] = [
+const VALID_STATUSES: readonly ActionStatus[] = [
   "DETECTED",
   "PENDING_REVIEW",
   "RECOMMENDED",
@@ -39,7 +39,7 @@ const VALID_STATUSES: ActionStatus[] = [
   "IN_PROGRESS",
   "COMPLETED",
   "DISMISSED",
-  "EXPIRED"
+  "EXPIRED",
 ];
 
 export class ActionValidator {
@@ -51,38 +51,26 @@ export class ActionValidator {
       return {
         valid: false,
         errors: ["Action must be an object"],
-        warnings
+        warnings,
       };
     }
 
-    this.validateRequiredString(
-      action.actionId,
-      "actionId",
-      errors
-    );
-
+    this.validateRequiredString(action.actionId, "actionId", errors);
     this.validateRequiredString(
       action.residentReference,
       "residentReference",
-      errors
+      errors,
     );
-
-    this.validateRequiredString(
-      action.title,
-      "title",
-      errors
-    );
-
+    this.validateRequiredString(action.title, "title", errors);
     this.validateRequiredString(
       action.description,
       "description",
-      errors
+      errors,
     );
-
     this.validateRequiredString(
       action.recommendedAction,
       "recommendedAction",
-      errors
+      errors,
     );
 
     if (action.schemaVersion !== "1.0.0") {
@@ -101,83 +89,64 @@ export class ActionValidator {
       errors.push("Invalid action status");
     }
 
-    if (
-      !action.source ||
-      typeof action.source !== "object"
-    ) {
+    if (!action.source || typeof action.source !== "object") {
       errors.push("Action source is required");
     } else {
       this.validateRequiredString(
         action.source.sourceId,
         "source.sourceId",
-        errors
+        errors,
       );
 
       this.validateRequiredString(
         action.source.sourceReference,
         "source.sourceReference",
-        errors
+        errors,
       );
 
       this.validateTimestamp(
         action.source.receivedAt,
         "source.receivedAt",
-        errors
+        errors,
       );
     }
 
-    this.validateTimestamp(
-      action.createdAt,
-      "createdAt",
-      errors
-    );
-
-    this.validateTimestamp(
-      action.updatedAt,
-      "updatedAt",
-      errors
-    );
+    this.validateTimestamp(action.createdAt, "createdAt", errors);
+    this.validateTimestamp(action.updatedAt, "updatedAt", errors);
 
     if (action.deadline) {
       this.validateTimestamp(
         action.deadline.dueAt,
         "deadline.dueAt",
-        errors
+        errors,
       );
 
       this.validateTimestamp(
         action.deadline.detectedAt,
         "deadline.detectedAt",
-        errors
+        errors,
       );
 
-      if (!action.deadline.timezone) {
+      if (
+        typeof action.deadline.timezone !== "string" ||
+        action.deadline.timezone.trim().length === 0
+      ) {
         errors.push("Deadline timezone is required");
       }
 
       if (!action.deadline.isConfirmed) {
         warnings.push(
-          "Deadline is unconfirmed and requires verification"
+          "Deadline is unconfirmed and requires verification",
         );
       }
     }
 
-    if (
-      action.status === "COMPLETED" &&
-      !action.completedAt
-    ) {
-      errors.push(
-        "Completed actions require completedAt"
-      );
+    if (action.status === "COMPLETED" && !action.completedAt) {
+      errors.push("Completed actions require completedAt");
     }
 
-    if (
-      action.status === "DISMISSED" &&
-      !action.dismissedAt
-    ) {
-      errors.push(
-        "Dismissed actions require dismissedAt"
-      );
+    if (action.status === "DISMISSED" && !action.dismissedAt) {
+      errors.push("Dismissed actions require dismissedAt");
     }
 
     if (
@@ -186,21 +155,21 @@ export class ActionValidator {
       action.status === "APPROVED"
     ) {
       warnings.push(
-        "Approved action has no assigned operator reference"
+        "Approved action has no assigned operator reference",
       );
     }
 
     return {
       valid: errors.length === 0,
       errors,
-      warnings
+      warnings,
     };
   }
 
   private validateRequiredString(
     value: unknown,
     field: string,
-    errors: string[]
+    errors: string[],
   ): void {
     if (
       typeof value !== "string" ||
@@ -213,7 +182,7 @@ export class ActionValidator {
   private validateTimestamp(
     value: unknown,
     field: string,
-    errors: string[]
+    errors: string[],
   ): void {
     if (
       typeof value !== "string" ||
