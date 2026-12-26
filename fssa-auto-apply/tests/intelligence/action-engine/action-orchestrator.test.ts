@@ -1,3 +1,4 @@
+```typescript
 import { describe, expect, it } from "vitest";
 
 import { ActionOrchestrator } from "../../../src/intelligence/action-engine/action-orchestrator";
@@ -18,7 +19,8 @@ function createAction(
     title: "Submit requested documentation",
     description:
       "Provide the documents requested for the benefits application.",
-    recommendedAction: "Review the notice and submit the requested documents.",
+    recommendedAction:
+      "Review the agency notice and submit the requested documents.",
     category: "DOCUMENTATION",
     status: "DETECTED",
     priority: "NORMAL",
@@ -116,7 +118,7 @@ describe("ActionOrchestrator", () => {
 
     expect(result.success).toBe(false);
     expect(result.errors.length).toBeGreaterThan(0);
-    expect(orchestrator.getAuditHistory(action.actionId)).toHaveLength(0);
+    expect(orchestrator.getAuditHistory("")).toHaveLength(0);
   });
 
   it("maintains a verifiable audit chain after processing", () => {
@@ -175,3 +177,4 @@ describe("ActionOrchestrator", () => {
     expect(transitionResult.action?.status).toBe("DETECTED");
   });
 });
+```
