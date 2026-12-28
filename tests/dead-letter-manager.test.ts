@@ -10,10 +10,8 @@ import type {
   DeadLetterRepository,
   DeadLetterAuditWriter,
   DeadLetterQueueAdapter,
-} from "../src/services/dead-letter-manager.js";
-
-import type {
   DeadLetterRecord,
+  DeadLetterActor,
 } from "../src/services/dead-letter-manager.js";
 
 function createDeadLetter(
@@ -23,16 +21,24 @@ function createDeadLetter(
     deadLetterId: "dead-letter-001",
     jobId: "job-001",
     queueName: "resident-notifications",
-    status: "quarantined",
-    attempts: 3,
-    maximumAttempts: 5,
+    jobType: "resident-notification",
+    residentId: "resident-001",
+    payloadReference: "payload://job-001",
+    status: "QUARANTINED",
+    failureCategory: "INTEGRATION",
     failureCode: "DELIVERY_FAILED",
     failureMessage: "Notification delivery failed.",
-    createdAt: "2026-12-24T12:00:00.000Z",
-    updatedAt: "2026-12-24T12:00:00.000Z",
+    attemptCount: 3,
+    maximumAttempts: 5,
+    firstFailedAt: "2026-12-24T11:00:00.000Z",
+    lastFailedAt: "2026-12-24T12:00:00.000Z",
+    nextRetryAt: null,
+    resolvedAt: null,
+    resolvedBy: null,
+    resolutionNote: null,
     version: 1,
     ...overrides,
-  } as DeadLetterRecord;
+  };
 }
 
 function createRepository(
@@ -45,78 +51,114 @@ function createRepository(
     ]),
   );
 
-  return {
+  let repository: DeadLetterRepository;
+
+  repository = {
     async create(record) {
       if (records.has(record.deadLetterId)) {
         throw new Error("Duplicate dead-letter identifier");
       }
 
-      records.set(record.deadLetterId, record);
-      return record;
+      records.set(record.deadLetterId, { ...record });
     },
 
     async findById(deadLetterId) {
-      return records.get(deadLetterId) ?? null;
+      const record = records.get(deadLetterId);
+      return record ? { ...record } : null;
     },
 
-    async update(input) {
-      const current = records.get(input.deadLetterId);
+    async update(id, expectedVersion, record) {
+      const current = records.get(id);
 
       if (
         !current ||
-        current.version !== input.expectedVersion
+        current.version !== expectedVersion
       ) {
-        return null;
+        return false;
       }
 
-      const updated = {
-        ...current,
-        ...input.changes,
-        version: current.version + 1,
-      };
-
-      records.set(input.deadLetterId, updated);
-      return updated;
+      records.set(id, { ...record });
+      return true;
     },
 
-    async list() {
-      return [...records.values()];
+    async list(options) {
+      return [...records.values()]
+        .filter((record) =>
+          options.status
+            ? record.status === options.status
+            : true,
+        )
+        .filter((record) =>
+          options.queueName
+            ? record.queueName === options.queueName
+            : true,
+        )
+        .slice(options.offset, options.offset + options.limit)
+        .map((record) => ({ ...record }));
     },
-  } as DeadLetterRepository;
+
+    async transaction(operation) {
+      return operation(repository);
+    },
+  };
+
+  return repository;
 }
 
-function createAuditWriter(): DeadLetterAuditWriter {
+function createAuditWriter() {
+  const append = vi.fn(
+    async (_event: Parameters<DeadLetterAuditWriter["append"]>[0]) =>
+      undefined,
+  );
+
   return {
-    write: vi.fn(async () => undefined),
+    append,
+  } satisfies DeadLetterAuditWriter & {
+    append: typeof append;
   };
 }
 
-function createQueueAdapter(): DeadLetterQueueAdapter {
+function createQueueAdapter() {
+  const scheduleRetry = vi.fn(
+    async (
+      _input: Parameters<
+        DeadLetterQueueAdapter["scheduleRetry"]
+      >[0],
+    ) => undefined,
+  );
+
   return {
-    enqueue: vi.fn(async () => undefined),
+    scheduleRetry,
+  } satisfies DeadLetterQueueAdapter & {
+    scheduleRetry: typeof scheduleRetry;
   };
 }
 
 function createService(
   repository: DeadLetterRepository,
-  auditWriter: DeadLetterAuditWriter,
-  queueAdapter: DeadLetterQueueAdapter,
+  audit: DeadLetterAuditWriter,
+  queue: DeadLetterQueueAdapter,
 ) {
   return new DeadLetterManager({
     repository,
-    auditWriter,
-    queueAdapter,
-    idGenerator: () => "generated-dead-letter-id",
-    clock: () => new Date("2026-12-24T12:00:00.000Z"),
+    audit,
+    queue,
+    createId: () => "generated-dead-letter-id",
+    now: () => new Date("2026-12-24T12:00:00.000Z"),
   });
 }
 
-const oversightActor = {
+const oversightActor: DeadLetterActor = {
   actorId: "oversight-001",
   role: "oversight",
 };
 
-const systemActor = {
+const agencyAdminActor: DeadLetterActor = {
+  actorId: "agency-admin-001",
+  role: "agency_admin",
+};
+
+const systemActor: DeadLetterActor = {
   actorId: "system-001",
   role: "system",
 };
@@ -124,30 +166,40 @@ const systemActor = {
 describe("DeadLetterManager", () => {
   it("quarantines a failed job", async () => {
     const repository = createRepository();
-    const auditWriter = createAuditWriter();
-    const queueAdapter = createQueueAdapter();
+    const audit = createAuditWriter();
+    const queue = createQueueAdapter();
 
     const service = createService(
       repository,
-      auditWriter,
-      queueAdapter,
+      audit,
+      queue,
     );
 
     const result = await service.quarantine(
       {
         jobId: "job-001",
         queueName: "resident-notifications",
+        jobType: "resident-notification",
+        residentId: "resident-001",
+        payloadReference: "payload://job-001",
+        failureCategory: "INTEGRATION",
         failureCode: "DELIVERY_FAILED",
         failureMessage: "Notification delivery failed.",
-        attempts: 3,
+        attemptCount: 3,
         maximumAttempts: 5,
+        firstFailedAt: "2026-12-24T11:00:00.000Z",
+        lastFailedAt: "2026-12-24T12:00:00.000Z",
       },
       systemActor,
     );
 
-    expect(result.status).toBe("quarantined");
+    expect(result.status).toBe("QUARANTINED");
     expect(result.jobId).toBe("job-001");
-    expect(auditWriter.write).toHaveBeenCalled();
+    expect(result.version).toBe(1);
+    expect(audit.append).toHaveBeenCalledTimes(1);
+    expect(
+      await repository.findById(result.deadLetterId),
+    ).toEqual(result);
   });
 
   it("rejects unauthorized users from scheduling retries", async () => {
@@ -159,43 +211,46 @@ describe("DeadLetterManager", () => {
       createQueueAdapter(),
     );
 
+    const residentActor = {
+      actorId: "resident-001",
+      role: "case_worker",
+    } as DeadLetterActor;
+
     await expect(
       service.scheduleRetry(
-        {
-          deadLetterId: record.deadLetterId,
-          expectedVersion: 1,
-        },
-        {
-          actorId: "resident-001",
-          role: "resident",
-        },
+        record.deadLetterId,
+        residentActor,
+        1,
       ),
-    ).rejects.toBeInstanceOf(DeadLetterManagerError);
+    ).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
   });
 
   it("schedules an authorized retry", async () => {
     const record = createDeadLetter();
 
     const repository = createRepository([record]);
-    const auditWriter = createAuditWriter();
+    const audit = createAuditWriter();
 
     const service = createService(
       repository,
-      auditWriter,
+      audit,
       createQueueAdapter(),
     );
 
     const result = await service.scheduleRetry(
-      {
-        deadLetterId: record.deadLetterId,
-        expectedVersion: 1,
-      },
-      oversightActor,
+      record.deadLetterId,
+      agencyAdminActor,
+      1,
     );
 
-    expect(result.status).toBe("retry_scheduled");
+    expect(result.status).toBe("RETRY_SCHEDULED");
     expect(result.version).toBe(2);
-    expect(auditWriter.write).toHaveBeenCalled();
+    expect(result.nextRetryAt).toBe(
+      "2026-12-24T12:05:00.000Z",
+    );
+    expect(audit.append).toHaveBeenCalledTimes(1);
   });
 
   it("rejects a retry when the record version is stale", async () => {
@@ -209,38 +264,48 @@ describe("DeadLetterManager", () => {
 
     await expect(
       service.scheduleRetry(
-        {
-          deadLetterId: record.deadLetterId,
-          expectedVersion: 99,
-        },
-        oversightActor,
+        record.deadLetterId,
+        agencyAdminActor,
+        99,
       ),
-    ).rejects.toBeInstanceOf(DeadLetterManagerError);
+    ).rejects.toMatchObject({
+      code: "VERSION_CONFLICT",
+    });
   });
 
   it("starts a scheduled retry through the queue adapter", async () => {
     const record = createDeadLetter({
-      status: "retry_scheduled",
+      status: "RETRY_SCHEDULED",
+      nextRetryAt: "2026-12-24T11:59:00.000Z",
     });
 
-    const queueAdapter = createQueueAdapter();
+    const queue = createQueueAdapter();
 
     const service = createService(
       createRepository([record]),
       createAuditWriter(),
-      queueAdapter,
+      queue,
     );
 
     const result = await service.startRetry(
-      {
-        deadLetterId: record.deadLetterId,
-        expectedVersion: 1,
-      },
+      record.deadLetterId,
       systemActor,
+      1,
     );
 
-    expect(result.status).toBe("retrying");
-    expect(queueAdapter.enqueue).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe("RETRYING");
+    expect(result.attemptCount).toBe(4);
+    expect(result.version).toBe(2);
+    expect(queue.scheduleRetry).toHaveBeenCalledTimes(1);
+    expect(queue.scheduleRetry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        jobId: record.jobId,
+        queueName: record.queueName,
+        jobType: record.jobType,
+        payloadReference: record.payloadReference,
+        idempotencyKey: "dead-letter-001:4",
+      }),
+    );
   });
 
   it("resolves a dead-letter record", async () => {
@@ -253,15 +318,21 @@ describe("DeadLetterManager", () => {
     );
 
     const result = await service.resolve(
-      {
-        deadLetterId: record.deadLetterId,
-        expectedVersion: 1,
-        resolutionNote: "Delivery issue corrected.",
-      },
+      record.deadLetterId,
       oversightActor,
+      1,
+      "Delivery issue corrected.",
     );
 
-    expect(result.status).toBe("resolved");
+    expect(result.status).toBe("RESOLVED");
+    expect(result.resolvedBy).toBe(oversightActor.actorId);
+    expect(result.resolutionNote).toBe(
+      "Delivery issue corrected.",
+    );
+    expect(result.resolvedAt).toBe(
+      "2026-12-24T12:00:00.000Z",
+    );
+    expect(result.version).toBe(2);
   });
 
   it("discards a dead-letter record with an authorized actor", async () => {
@@ -274,21 +345,25 @@ describe("DeadLetterManager", () => {
     );
 
     const result = await service.discard(
-      {
-        deadLetterId: record.deadLetterId,
-        expectedVersion: 1,
-        reason: "Duplicate job confirmed.",
-      },
+      record.deadLetterId,
       oversightActor,
+      1,
+      "Duplicate job confirmed.",
     );
 
-    expect(result.status).toBe("discarded");
+    expect(result.status).toBe("DISCARDED");
+    expect(result.resolutionNote).toBe(
+      "Duplicate job confirmed.",
+    );
+    expect(result.version).toBe(2);
   });
 
   it("rejects retry attempts after the maximum attempt count", async () => {
     const record = createDeadLetter({
-      attempts: 5,
+      status: "RETRY_SCHEDULED",
+      attemptCount: 5,
       maximumAttempts: 5,
+      nextRetryAt: "2026-12-24T11:59:00.000Z",
     });
 
     const service = createService(
@@ -298,14 +373,14 @@ describe("DeadLetterManager", () => {
     );
 
     await expect(
-      service.scheduleRetry(
-        {
-          deadLetterId: record.deadLetterId,
-          expectedVersion: 1,
-        },
-        oversightActor,
+      service.startRetry(
+        record.deadLetterId,
+        systemActor,
+        1,
       ),
-    ).rejects.toBeInstanceOf(DeadLetterManagerError);
+    ).rejects.toMatchObject({
+      code: "INVALID_TRANSITION",
+    });
   });
 
   it("does not mutate the original dead-letter record", async () => {
@@ -319,12 +394,10 @@ describe("DeadLetterManager", () => {
     );
 
     await service.resolve(
-      {
-        deadLetterId: record.deadLetterId,
-        expectedVersion: 1,
-        resolutionNote: "Resolved after investigation.",
-      },
+      record.deadLetterId,
       oversightActor,
+      1,
+      "Resolved after investigation.",
     );
 
     expect(record).toEqual(original);
@@ -332,23 +405,28 @@ describe("DeadLetterManager", () => {
 
   it("records an audit event when a record is resolved", async () => {
     const record = createDeadLetter();
-    const auditWriter = createAuditWriter();
+    const audit = createAuditWriter();
 
     const service = createService(
       createRepository([record]),
-      auditWriter,
+      audit,
       createQueueAdapter(),
     );
 
     await service.resolve(
-      {
-        deadLetterId: record.deadLetterId,
-        expectedVersion: 1,
-        resolutionNote: "Resolved after investigation.",
-      },
+      record.deadLetterId,
       oversightActor,
+      1,
+      "Resolved after investigation.",
     );
 
-    expect(auditWriter.write).toHaveBeenCalledTimes(1);
+    expect(audit.append).toHaveBeenCalledTimes(1);
+    expect(audit.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deadLetterId: record.deadLetterId,
+        eventType: "DEAD_LETTER_RESOLVED",
+        actorId: oversightActor.actorId,
+      }),
+    );
   });
 });
