@@ -3,23 +3,23 @@ import {
   ActionAuditEvent,
   ActionIntelligenceResult,
   ResidentAction
-} from "./types";
+} from "./types.js";
 
-import { ActionValidator } from "./action-validator";
-import { PriorityEngine } from "./priority-engine";
+import { ActionValidator } from "./action-validator.js";
+import { PriorityEngine } from "./priority-engine.js";
 import {
   RecommendationEngine
-} from "./recommendation-engine";
+} from "./recommendation-engine.js";
 import {
   ActionLifecycleManager
-} from "./action-lifecycle";
+} from "./action-lifecycle.js";
 import {
   ActionAuditEngine
-} from "./action-audit";
+} from "./action-audit.js";
 
 import type {
   AuditEngineConfig
-} from "./action-audit";
+} from "./action-audit.js";
 
 export interface OrchestratorConfig {
   audit: AuditEngineConfig;
