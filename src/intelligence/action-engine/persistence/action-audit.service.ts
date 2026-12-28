@@ -2,11 +2,11 @@
 import {
   ActionAuditRepository,
   type PersistentAuditRecord
-} from "./action-audit.repository";
+} from "./action-audit.repository.js";
 
 import type {
   ActionAuditEvent
-} from "../types";
+} from "../types.js";
 
 export interface AuditVerificationResult {
   valid: boolean;
@@ -102,9 +102,7 @@ export class ActionAuditService {
       "actionId",
       "eventType",
       "actorType",
-      "actorId",
-      "occurredAt",
-      "reason"
+      "occurredAt"
     ];
 
     for (const field of requiredFields) {
@@ -115,13 +113,33 @@ export class ActionAuditService {
         value.trim().length === 0
       ) {
         throw new Error(
-          `Audit event field '${field}' is required`
+          `Audit event field '${String(field)}' is required`
         );
       }
     }
 
     if (!Number.isFinite(Date.parse(event.occurredAt))) {
       throw new Error("Audit event timestamp is invalid");
+    }
+
+    if (
+      event.actorReference !== undefined &&
+      (
+        typeof event.actorReference !== "string" ||
+        event.actorReference.trim().length === 0
+      )
+    ) {
+      throw new Error("Audit actor reference is invalid");
+    }
+
+    if (
+      event.reason !== undefined &&
+      (
+        typeof event.reason !== "string" ||
+        event.reason.trim().length === 0
+      )
+    ) {
+      throw new Error("Audit reason is invalid");
     }
 
     if (
