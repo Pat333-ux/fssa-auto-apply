@@ -1,6 +1,7 @@
 
 import {
   createHmac,
+  randomUUID,
   timingSafeEqual
 } from "node:crypto";
 
@@ -89,25 +90,47 @@ export class ActionAuditRepository {
       sequence: number;
       eventType: string;
       actorType: string;
-      actorId: string;
+      actorId: string | null;
+      previousStatus: string | null;
+      newStatus: string | null;
       occurredAt: Date;
-      reason: string;
+      reason: string | null;
       metadata: Prisma.JsonValue | null;
+      eventPayload: string | null;
       previousHash: string | null;
       hash: string;
       createdAt: Date;
     }
   ): PersistentAuditRecord {
-    const event: ActionAuditEvent = {
+    const event: ActionAuditEvent = record.eventPayload
+      ? JSON.parse(record.eventPayload) as ActionAuditEvent
+      : {
       eventId: record.eventId,
       actionId: record.actionId,
       eventType: record.eventType as ActionAuditEvent["eventType"],
       actorType: record.actorType as ActionAuditEvent["actorType"],
-      actorId: record.actorId,
+      ...(record.previousStatus !== null
+        ? { previousStatus: record.previousStatus as ActionAuditEvent["previousStatus"] }
+        : {}),
+      ...(record.newStatus !== null
+        ? { newStatus: record.newStatus as ActionAuditEvent["newStatus"] }
+        : {}),
+      ...(record.actorId !== null
+        ? { actorReference: record.actorId }
+        : {}),
       occurredAt: record.occurredAt.toISOString(),
-      reason: record.reason,
-      ...(record.metadata !== null
-        ? { metadata: record.metadata as Record<string, unknown> }
+      ...(record.reason !== null
+        ? { reason: record.reason }
+        : {}),
+      ...(record.metadata !== null &&
+      typeof record.metadata === "object" &&
+      !Array.isArray(record.metadata)
+        ? {
+            metadata: record.metadata as Record<
+              string,
+              string | number | boolean | null
+            >
+          }
         : {})
     };
 
@@ -129,12 +152,24 @@ export class ActionAuditRepository {
       !event.actionId ||
       !event.eventType ||
       !event.actorType ||
-      !event.actorId ||
-      !event.reason ||
       !Number.isFinite(Date.parse(event.occurredAt)) ||
       !Number.isFinite(now.getTime())
     ) {
       throw new Error("Invalid audit event");
+    }
+
+    if (
+      event.actorReference !== undefined &&
+      !event.actorReference.trim()
+    ) {
+      throw new Error("Invalid audit actor reference");
+    }
+
+    if (
+      event.reason !== undefined &&
+      !event.reason.trim()
+    ) {
+      throw new Error("Invalid audit reason");
     }
 
     const recordedAt = now.toISOString();
@@ -192,18 +227,21 @@ export class ActionAuditRepository {
             const created =
               await transaction.actionAuditEvent.create({
                 data: {
-                  id: crypto.randomUUID(),
+                  id: randomUUID(),
                   eventId: event.eventId,
                   actionId: event.actionId,
                   sequence,
                   eventType: event.eventType,
                   actorType: event.actorType,
-                  actorId: event.actorId,
+                  actorId: event.actorReference ?? null,
+                  previousStatus: event.previousStatus ?? null,
+                  newStatus: event.newStatus ?? null,
                   occurredAt: new Date(event.occurredAt),
-                  reason: event.reason,
+                  reason: event.reason ?? null,
                   metadata: event.metadata
                     ? event.metadata as Prisma.InputJsonValue
                     : undefined,
+                  eventPayload: JSON.stringify(event),
                   previousHash,
                   hash: eventHash,
                   createdAt: new Date(recordedAt)
@@ -300,6 +338,15 @@ export class ActionAuditRepository {
           verifiedRecords: index,
           failedSequence: record.sequence,
           error: "Audit sequence or hash linkage mismatch"
+        };
+      }
+
+      if (!record.eventPayload) {
+        return {
+          valid: false,
+          verifiedRecords: index,
+          failedSequence: record.sequence,
+          error: "Legacy audit record has no preserved event payload; integrity cannot be verified"
         };
       }
 
