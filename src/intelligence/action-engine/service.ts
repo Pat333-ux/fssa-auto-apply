@@ -3,6 +3,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { Prisma, PrismaClient } from "@prisma/client";
 
 import { ActionOrchestrator } from "./action-orchestrator.js";
+
 import type {
   ResidentAction,
   ActionStatus
@@ -11,18 +12,6 @@ import type {
 import type {
   ActionEngineResult
 } from "./runtime/action-engine.adapter.js";
-
-/**
- * BEAST 3.0 — FSSA Action Engine Service
- *
- * Provides the application-facing service used by:
- * - Resident action routes
- * - Deadline event processing
- * - Action lifecycle transitions
- *
- * The orchestrator evaluates actions and lifecycle rules.
- * Prisma persists action, recommendation, and processed-event records.
- */
 
 export interface ActionEngineServiceConfig {
   hmacSecret: string;
@@ -60,22 +49,7 @@ export interface DeadlineEventRequest {
   idempotencyDigest: string;
 }
 
-interface OrchestratorResult {
-  status: string;
-  action: ResidentAction;
-  recommendation?: {
-    recommendationId?: string;
-    recommendation: string;
-    rationale: string;
-    rulesetVersion?: string;
-    requiresHumanApproval?: boolean;
-    priorityAssessment?: unknown;
-  };
-  auditEvents?: Array<Record<string, unknown>>;
-  message?: string;
-}
-
-const ACTION_STATUS_MAP: Record<
+const STATUS_FILTER: Record<
   NonNullable<ActionListRequest["status"]>,
   ActionStatus[]
 > = {
@@ -90,13 +64,11 @@ const ACTION_STATUS_MAP: Record<
   DISMISSED: ["DISMISSED"]
 };
 
-const EVENT_CATEGORY_MAP: Record<
-  DeadlineEventRequest["kind"],
-  string
-> = {
-  OVERDUE: "DEADLINE",
-  "72H_REMINDER": "DEADLINE",
-  REDETERMINATION: "REDETERMINATION"
+const PRIORITY_RANK: Record<string, number> = {
+  CRITICAL: 4,
+  HIGH: 3,
+  NORMAL: 2,
+  LOW: 1
 };
 
 export class ActionEngineService {
@@ -109,7 +81,10 @@ export class ActionEngineService {
     orchestrator: ActionOrchestrator,
     config: ActionEngineServiceConfig
   ) {
-    if (!config.hmacSecret || Buffer.byteLength(config.hmacSecret) < 32) {
+    if (
+      !config.hmacSecret ||
+      Buffer.byteLength(config.hmacSecret) < 32
+    ) {
       throw new Error(
         "Action engine HMAC secret must contain at least 32 bytes."
       );
@@ -125,7 +100,7 @@ export class ActionEngineService {
   }
 
   /**
-   * Process a resident action through the intelligence orchestrator.
+   * Process and persist an evaluated resident action.
    */
   async process(
     action: ResidentAction,
@@ -139,7 +114,9 @@ export class ActionEngineService {
   ): Promise<ActionEngineResult> {
     this.validateMetadata(metadata);
 
-    const idempotencyDigest = this.digest(metadata.idempotencyKey);
+    const idempotencyDigest = this.digest(
+      metadata.idempotencyKey
+    );
 
     const existing = await this.db.actionProcessedEvent.findFirst({
       where: { idempotencyDigest }
@@ -154,19 +131,24 @@ export class ActionEngineService {
       };
     }
 
-    const result = this.orchestrator.process({
+    const orchestration = this.orchestrator.process({
       action,
       actorReference: "BEAST_ACTION_ENGINE"
-    }) as unknown as OrchestratorResult;
+    });
 
-    if (!result?.action?.actionId) {
-      throw new Error(
-        "The action orchestrator did not return a valid action."
-      );
+    if (!orchestration.success || !orchestration.action) {
+      return {
+        status: "REJECTED",
+        actionsCreated: 0,
+        actionIds: [],
+        message:
+          orchestration.errors?.join("; ") ??
+          "Action orchestration failed."
+      };
     }
 
-    const evaluatedAction = result.action;
-    const recommendation = result.recommendation;
+    const evaluatedAction = orchestration.action;
+    const recommendation = orchestration.recommendation;
 
     try {
       await this.db.$transaction(async (tx) => {
@@ -175,41 +157,42 @@ export class ActionEngineService {
             actionId: evaluatedAction.actionId,
             schemaVersion: evaluatedAction.schemaVersion,
             residentReference: evaluatedAction.residentReference,
-            applicationReference:
-              evaluatedAction.applicationReference ?? null,
+            caseRef:
+              (evaluatedAction as unknown as {
+                caseReference?: string;
+              }).caseReference ?? null,
             category: evaluatedAction.category,
             priority: evaluatedAction.priority,
             status: evaluatedAction.status,
             title: evaluatedAction.title,
             description: evaluatedAction.description,
             recommendedAction: evaluatedAction.recommendedAction,
-            source: evaluatedAction.source as Prisma.InputJsonValue,
+            source:
+              evaluatedAction.source as Prisma.InputJsonValue,
             deadline: evaluatedAction.deadline
-              ? (evaluatedAction.deadline as Prisma.InputJsonValue)
+              ? evaluatedAction.deadline as Prisma.InputJsonValue
               : Prisma.JsonNull,
-            requiresHumanReview: evaluatedAction.requiresHumanReview,
-            assignedOperatorId:
-              evaluatedAction.assignedOperatorId ?? null,
+            requiresHumanReview:
+              evaluatedAction.requiresHumanReview,
             createdAt: evaluatedAction.createdAt,
             updatedAt: evaluatedAction.updatedAt,
-            completedAt: evaluatedAction.completedAt ?? null,
-            dismissedAt: evaluatedAction.dismissedAt ?? null
+            completedAt:
+              evaluatedAction.completedAt ?? null,
+            dismissedAt:
+              evaluatedAction.dismissedAt ?? null
           }
         });
 
         if (recommendation) {
           await tx.actionRecommendation.create({
             data: {
-              recommendationId:
-                recommendation.recommendationId ?? randomUUID(),
+              recommendationId: randomUUID(),
               actionId: evaluatedAction.actionId,
               recommendation: recommendation.recommendation,
               rationale: recommendation.rationale,
-              rulesetVersion:
-                recommendation.rulesetVersion ??
-                this.config.rulesetVersion,
+              rulesetVersion: this.config.rulesetVersion,
               requiresHumanApproval:
-                recommendation.requiresHumanApproval ?? false,
+                recommendation.requiresHumanApproval,
               contextSnapshot: {
                 priority: evaluatedAction.priority,
                 category: evaluatedAction.category,
@@ -239,7 +222,7 @@ export class ActionEngineService {
           status: "NO_ACTION",
           actionsCreated: 0,
           actionIds: [],
-          message: "A duplicate event was safely rejected."
+          message: "Duplicate event rejected."
         };
       }
 
@@ -255,15 +238,19 @@ export class ActionEngineService {
   }
 
   /**
-   * Convert a deadline event into a resident action.
+   * Convert a deadline event into an action.
    */
   async ingestDeadlineEvent(
     event: DeadlineEventRequest
   ): Promise<ActionEngineResult> {
     if (!event.residentId || !event.obligationId) {
       throw new Error(
-        "A resident ID and obligation ID are required."
+        "Resident ID and obligation ID are required."
       );
+    }
+
+    if (!event.idempotencyDigest) {
+      throw new Error("An idempotency digest is required.");
     }
 
     const dueAt = new Date(event.dueAtIso);
@@ -273,27 +260,50 @@ export class ActionEngineService {
     }
 
     const now = new Date();
-    const actionId = randomUUID();
+
+    const category =
+      event.kind === "REDETERMINATION"
+        ? "REDETERMINATION"
+        : "DEADLINE";
+
+    const title =
+      event.kind === "OVERDUE"
+        ? "Benefits obligation is overdue"
+        : event.kind === "72H_REMINDER"
+          ? "Benefits deadline approaching"
+          : "Benefits redetermination requires attention";
+
+    const recommendedAction =
+      event.kind === "OVERDUE"
+        ? "Review the overdue obligation and identify the next required action."
+        : event.kind === "72H_REMINDER"
+          ? "Review the upcoming deadline and notify the resident of required action."
+          : "Review redetermination requirements and identify outstanding documentation.";
 
     const action = {
-      actionId,
+      actionId: randomUUID(),
       schemaVersion: "1.0.0",
       residentReference: event.residentId,
-      applicationReference: event.obligationId,
-      category: EVENT_CATEGORY_MAP[event.kind],
+      caseReference: event.obligationId,
+      category,
       priority: "NORMAL",
       status: "DETECTED",
-      title: this.deadlineTitle(event.kind),
-      description: this.deadlineDescription(event),
-      recommendedAction: this.deadlineRecommendation(event.kind),
-      deadline: {
-        dueAt: dueAt.toISOString(),
-        eventKind: event.kind
-      },
+      title,
+      description: [
+        `Program: ${event.program}`,
+        `Obligation: ${event.obligationId}`,
+        `Event: ${event.kind}`,
+        `Due date: ${dueAt.toISOString()}`
+      ].join(" | "),
+      recommendedAction,
       source: {
         sourceType: "DEADLINE_EVENT",
         sourceReference: event.obligationId,
         program: event.program
+      },
+      deadline: {
+        dueAt: dueAt.toISOString(),
+        eventKind: event.kind
       },
       requiresHumanReview: true,
       createdAt: now,
@@ -310,7 +320,7 @@ export class ActionEngineService {
   }
 
   /**
-   * Retrieve resident actions with optional program and status filters.
+   * Retrieve actions for a resident and sort by priority.
    */
   async listPrioritizedActions(
     request: ActionListRequest
@@ -320,13 +330,15 @@ export class ActionEngineService {
     }
 
     const statuses = request.status
-      ? ACTION_STATUS_MAP[request.status]
+      ? STATUS_FILTER[request.status]
       : undefined;
 
     const records = await this.db.residentAction.findMany({
       where: {
         residentReference: request.residentId,
-        ...(statuses ? { status: { in: statuses } } : {}),
+        ...(statuses
+          ? { status: { in: statuses } }
+          : {}),
         ...(request.program
           ? {
               source: {
@@ -336,23 +348,19 @@ export class ActionEngineService {
             }
           : {})
       },
-      orderBy: [
-        { createdAt: "desc" }
-      ],
-      take: Math.min(Math.max(request.limit ?? 50, 1), 100)
+      orderBy: {
+        createdAt: "desc"
+      },
+      take: Math.min(
+        Math.max(request.limit ?? 50, 1),
+        100
+      )
     });
-
-    const priorityRank: Record<string, number> = {
-      CRITICAL: 4,
-      HIGH: 3,
-      NORMAL: 2,
-      LOW: 1
-    };
 
     return records.sort((a, b) => {
       const priorityDifference =
-        (priorityRank[String(b.priority)] ?? 0) -
-        (priorityRank[String(a.priority)] ?? 0);
+        (PRIORITY_RANK[String(b.priority)] ?? 0) -
+        (PRIORITY_RANK[String(a.priority)] ?? 0);
 
       if (priorityDifference !== 0) {
         return priorityDifference;
@@ -363,7 +371,7 @@ export class ActionEngineService {
   }
 
   /**
-   * Record a status transition using the authenticated principal.
+   * Apply an authorized lifecycle transition.
    */
   async recordTransition(
     request: ActionTransitionRequest
@@ -371,7 +379,9 @@ export class ActionEngineService {
     const principal = request.principal;
 
     if (!principal) {
-      throw new Error("An authenticated principal is required.");
+      throw new Error(
+        "An authenticated principal is required."
+      );
     }
 
     if (
@@ -385,7 +395,7 @@ export class ActionEngineService {
 
     if (principal.role === "CASE_COORDINATOR") {
       throw new Error(
-        "This principal is not authorized to perform this transition."
+        "This principal is not authorized for this transition."
       );
     }
 
@@ -393,7 +403,9 @@ export class ActionEngineService {
       principal.role === "RESIDENT" &&
       !principal.residentIds.includes(request.residentId)
     ) {
-      throw new Error("Resident ownership verification failed.");
+      throw new Error(
+        "Resident ownership verification failed."
+      );
     }
 
     if (
@@ -409,7 +421,9 @@ export class ActionEngineService {
       request.nextStatus === "DISMISSED" &&
       !request.reason?.trim()
     ) {
-      throw new Error("A reason is required to dismiss an action.");
+      throw new Error(
+        "A reason is required to dismiss an action."
+      );
     }
 
     const record = await this.db.residentAction.findFirst({
@@ -420,13 +434,19 @@ export class ActionEngineService {
     });
 
     if (!record) {
-      throw new Error("The requested resident action was not found.");
+      throw new Error("Resident action not found.");
     }
 
-    const action = this.toResidentAction(record);
+    const action = {
+      ...record,
+      source: record.source,
+      deadline: record.deadline ?? undefined
+    } as unknown as ResidentAction;
 
     const actorType =
-      principal.role === "ADMIN" ? "OPERATOR" : "RESIDENT";
+      principal.role === "ADMIN"
+        ? "OPERATOR"
+        : "RESIDENT";
 
     const transition = this.orchestrator.transition(
       action,
@@ -438,14 +458,16 @@ export class ActionEngineService {
 
     if (!transition.success) {
       throw new Error(
-        transition.error ?? "The requested transition was rejected."
+        transition.error ?? "Action transition rejected."
       );
     }
 
     const now = new Date();
 
     const updated = await this.db.residentAction.update({
-      where: { actionId: request.actionId },
+      where: {
+        actionId: request.actionId
+      },
       data: {
         status: request.nextStatus,
         updatedAt: now,
@@ -466,37 +488,10 @@ export class ActionEngineService {
   }
 
   /**
-   * Verify the orchestrator's in-memory audit chain.
+   * Verify the orchestrator's audit chain.
    */
   verifyAuditChain(): boolean {
     return this.orchestrator.verifyAuditChain();
-  }
-
-  private toResidentAction(record: {
-    actionId: string;
-    schemaVersion: string;
-    residentReference: string;
-    applicationReference: string | null;
-    category: string;
-    priority: string;
-    status: string;
-    title: string;
-    description: string;
-    recommendedAction: string;
-    source: Prisma.JsonValue;
-    deadline: Prisma.JsonValue | null;
-    requiresHumanReview: boolean;
-    assignedOperatorId: string | null;
-    createdAt: Date;
-    updatedAt: Date;
-    completedAt: Date | null;
-    dismissedAt: Date | null;
-  }): ResidentAction {
-    return {
-      ...record,
-      source: record.source,
-      deadline: record.deadline ?? undefined
-    } as unknown as ResidentAction;
   }
 
   private validateMetadata(metadata: {
@@ -505,9 +500,9 @@ export class ActionEngineService {
     correlationId: string;
     sourceSystem: string;
   }): void {
-    for (const [name, value] of Object.entries(metadata)) {
+    for (const [key, value] of Object.entries(metadata)) {
       if (typeof value !== "string" || !value.trim()) {
-        throw new Error(`${name} is required.`);
+        throw new Error(`${key} is required.`);
       }
     }
   }
@@ -516,42 +511,5 @@ export class ActionEngineService {
     return createHmac("sha256", this.config.hmacSecret)
       .update(value)
       .digest("hex");
-  }
-
-  private deadlineTitle(
-    kind: DeadlineEventRequest["kind"]
-  ): string {
-    switch (kind) {
-      case "OVERDUE":
-        return "Benefits obligation is overdue";
-      case "72H_REMINDER":
-        return "Benefits deadline approaching";
-      case "REDETERMINATION":
-        return "Benefits redetermination requires attention";
-    }
-  }
-
-  private deadlineDescription(
-    event: DeadlineEventRequest
-  ): string {
-    return [
-      `Program: ${event.program}`,
-      `Obligation: ${event.obligationId}`,
-      `Event: ${event.kind}`,
-      `Due date: ${event.dueAtIso}`
-    ].join(" | ");
-  }
-
-  private deadlineRecommendation(
-    kind: DeadlineEventRequest["kind"]
-  ): string {
-    switch (kind) {
-      case "OVERDUE":
-        return "Review the overdue obligation and identify the next required resident or agency action.";
-      case "72H_REMINDER":
-        return "Review the upcoming deadline and notify the resident of any required action.";
-      case "REDETERMINATION":
-        return "Review redetermination requirements and identify any outstanding documentation.";
-    }
   }
 }
