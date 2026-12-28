@@ -47,6 +47,31 @@ export class ActionAuditService {
   }
 
   /**
+   * Record an audit event inside an existing
+   * Prisma transaction.
+   */
+  async recordInTransaction(
+    transaction: import("@prisma/client").Prisma.TransactionClient,
+    event: ActionAuditEvent,
+    now: Date = new Date()
+  ): Promise<PersistentAuditRecord> {
+    this.validateEvent(event);
+
+    if (
+      !(now instanceof Date) ||
+      !Number.isFinite(now.getTime())
+    ) {
+      throw new Error("Invalid audit timestamp");
+    }
+
+    return this.repository.appendInTransaction(
+      transaction,
+      event,
+      now
+    );
+  }
+
+  /**
    * Retrieve audit history for one action.
    */
   async getActionHistory(

@@ -1,7 +1,8 @@
 
 import type {
-  AuthenticatedPrincipal
-} from "./authentication";
+  AuthenticatedPrincipal,
+  AuthenticationRole
+} from "./authentication.js";
 
 export type AuthorizationAction =
   | "ACTION_READ"
@@ -165,7 +166,7 @@ export class AuthorizationMiddleware {
       );
     }
 
-    const hasRequiredRole = principal.roles.some(role =>
+    const hasRequiredRole = principal.roles.some((role: AuthenticationRole) =>
       policy.roles.includes(role)
     );
 
@@ -207,7 +208,7 @@ export class AuthorizationMiddleware {
     if (
       resource.ownerSubject &&
       resource.ownerSubject !== principal.subject &&
-      !principal.roles.some(role =>
+      !principal.roles.some((role: AuthenticationRole) =>
         ["CASEWORKER", "OPERATOR", "ADMINISTRATOR"].includes(role)
       )
     ) {

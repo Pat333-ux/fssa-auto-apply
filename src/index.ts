@@ -2,6 +2,7 @@
 import "dotenv/config";
 
 import Fastify, {
+  type FastifyError,
   type FastifyInstance,
   type FastifyServerOptions,
 } from "fastify";
@@ -85,7 +86,7 @@ export function buildServer(
    *
    * Internal exception details are not returned to API clients.
    */
-  app.setErrorHandler((error, request, reply) => {
+  app.setErrorHandler((error: FastifyError, request, reply) => {
     request.log.error(
       {
         err: error,

@@ -4,7 +4,7 @@ import {
   ActionPriority,
   ActionStatus,
   ResidentAction
-} from "./types";
+} from "./types.js";
 
 export interface ValidationResult {
   valid: boolean;

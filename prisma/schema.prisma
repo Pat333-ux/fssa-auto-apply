@@ -235,23 +235,53 @@ model ActionLifecycleTransition {
 }
 
 model ActionAuditEvent {
-  id           String   @id @default(uuid())
-  eventId      String   @unique
-  actionId     String
-  sequence     Int      @unique
-  eventType    String
-  actorType    String
-  actorId      String
-  occurredAt   DateTime
-  reason       String
-  metadata     Json?
-  previousHash String?
-  hash         String   @unique
-  createdAt    DateTime @default(now())
+  id             String   @id @default(uuid())
+  eventId        String   @unique
+  actionId       String
+  sequence       Int      @unique
+  eventType      String
+  actorType      String
+  actorId        String?
+  previousStatus String?
+  newStatus      String?
+  occurredAt     DateTime
+  reason         String?
+  metadata       Json?
+  eventPayload  String?  @db.Text
+  previousHash   String?
+  hash           String   @unique
+  createdAt      DateTime @default(now())
 
   action ResidentAction @relation(fields: [actionId], references: [actionId], onDelete: Restrict)
 
   @@index([actionId, sequence])
   @@index([eventType, occurredAt])
   @@index([actorType, actorId])
+}
+
+model ProcessedOutboxEvent {
+  id          String   @id
+  outboxId    String   @map("outbox_id")
+  keyDigest   String   @unique @map("key_digest")
+  kind        String
+  processedAt DateTime @default(now()) @map("processed_at")
+
+  @@index([outboxId])
+  @@map("processed_outbox_events")
+}
+
+// ACTION INTELLIGENCE — RUNTIME EVENT IDEMPOTENCY LEDGER
+
+model ActionProcessedEvent {
+  id                String   @id @default(uuid())
+  eventId           String   @unique @map("event_id")
+  idempotencyDigest String   @unique @map("idempotency_digest")
+  correlationId     String   @map("correlation_id")
+  sourceSystem      String   @map("source_system")
+  occurredAt        DateTime @map("occurred_at")
+  persistedAt       DateTime @default(now()) @map("persisted_at")
+
+  @@index([correlationId])
+  @@index([persistedAt])
+  @@map("action_processed_events")
 }

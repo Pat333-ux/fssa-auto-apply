@@ -1,13 +1,13 @@
 
 import type {
   AuthenticatedPrincipal
-} from "../middleware/authentication";
+} from "../middleware/authentication.js";
 
 import {
   AuthorizationMiddleware,
   type AuthorizationAction,
   type AuthorizationResource
-} from "../middleware/authorization";
+} from "../middleware/authorization.js";
 
 export interface ActionHttpRequest {
   method: string;
@@ -530,11 +530,17 @@ export class IntelligenceActionRoutes {
 
   private authorizationResponse(
     decision: {
-      statusCode: 401 | 403;
+      statusCode: 200 | 401 | 403;
       code: string;
       reason: string;
     }
   ): ActionHttpResponse {
+    if (decision.statusCode === 200) {
+      return this.respond(500, {
+        error: "INVALID_AUTHORIZATION_RESPONSE"
+      });
+    }
+
     return this.respond(decision.statusCode, {
       error: decision.code,
       message: decision.reason

@@ -143,6 +143,110 @@ export class ActionAuditRepository {
     };
   }
 
+
+  async appendInTransaction(
+    transaction: Prisma.TransactionClient,
+    event: ActionAuditEvent,
+    now: Date = new Date()
+  ): Promise<PersistentAuditRecord> {
+    if (
+      !transaction ||
+      !event ||
+      !event.eventId?.trim() ||
+      !event.actionId?.trim() ||
+      !event.eventType?.trim() ||
+      !event.actorType?.trim() ||
+      !Number.isFinite(Date.parse(event.occurredAt)) ||
+      !(now instanceof Date) ||
+      !Number.isFinite(now.getTime())
+    ) {
+      throw new Error("Invalid audit event");
+    }
+
+    if (
+      event.actorReference !== undefined &&
+      !event.actorReference.trim()
+    ) {
+      throw new Error("Invalid audit actor reference");
+    }
+
+    if (
+      event.reason !== undefined &&
+      !event.reason.trim()
+    ) {
+      throw new Error("Invalid audit reason");
+    }
+
+    const duplicate =
+      await transaction.actionAuditEvent.findUnique({
+        where: { eventId: event.eventId }
+      });
+
+    if (duplicate) {
+      throw new Error(
+        "Duplicate audit event identifier"
+      );
+    }
+
+    const actionCount =
+      await transaction.actionAuditEvent.count({
+        where: { actionId: event.actionId }
+      });
+
+    if (
+      actionCount >= this.config.maxRecordsPerAction
+    ) {
+      throw new Error(
+        "Maximum audit records reached for action"
+      );
+    }
+
+    const latest =
+      await transaction.actionAuditEvent.findFirst({
+        orderBy: { sequence: "desc" }
+      });
+
+    const sequence = (latest?.sequence ?? 0) + 1;
+    const previousHash = latest?.hash ?? "GENESIS";
+    const recordedAt = now.toISOString();
+
+    const eventHash = this.createHash(
+      event,
+      sequence,
+      previousHash,
+      recordedAt
+    );
+
+    const created =
+      await transaction.actionAuditEvent.create({
+        data: {
+          id: randomUUID(),
+          eventId: event.eventId,
+          actionId: event.actionId,
+          sequence,
+          eventType: event.eventType,
+          actorType: event.actorType,
+          actorId: event.actorReference ?? null,
+          previousStatus:
+            event.previousStatus ?? null,
+          newStatus:
+            event.newStatus ?? null,
+          occurredAt:
+            new Date(event.occurredAt),
+          reason: event.reason ?? null,
+          metadata: event.metadata
+            ? event.metadata as Prisma.InputJsonValue
+            : undefined,
+          eventPayload: JSON.stringify(event),
+          previousHash,
+          hash: eventHash,
+          createdAt: new Date(recordedAt)
+        }
+      });
+
+    return this.mapRecord(created);
+  }
+
   async append(
     event: ActionAuditEvent,
     now: Date = new Date()

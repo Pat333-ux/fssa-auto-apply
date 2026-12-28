@@ -4,7 +4,7 @@ import {
   ActionRecommendation,
   PriorityAssessment,
   ResidentAction
-} from "./types";
+} from "./types.js";
 
 export interface RecommendationContext {
   residentReference: string;

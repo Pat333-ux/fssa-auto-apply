@@ -288,3 +288,157 @@ export class ActionSecurityIntegrationError extends Error {
     this.name = "ActionSecurityIntegrationError";
   }
 }
+
+/**
+ * Direct evaluation contract used by the Action Intelligence runtime.
+ * This supplements the existing HTTP middleware factory above.
+ */
+export type ActionSecurityDecisionReason =
+  | "AUTHORIZED"
+  | "OWNERSHIP_DENIED"
+  | "SECURITY_CHECK_FAILED"
+  | "INVALID_PRINCIPAL";
+
+export interface ActionSecurityDecision {
+  allowed: boolean;
+  reason: ActionSecurityDecisionReason;
+}
+
+export interface ActionSecurityEvaluationDependencies {
+  authentication: {
+    authenticate(
+      request: ActionSecurityRequest
+    ): Promise<ActionSecurityPrincipal>;
+  };
+  authorization: {
+    authorize(input: {
+      principal: ActionSecurityPrincipal;
+      operation: string;
+      resource: ActionSecurityResource;
+    }): Promise<boolean>;
+  };
+  ownership: {
+    ownsResidentReference(input: {
+      principal: ActionSecurityPrincipal;
+      residentReference: string;
+    }): Promise<boolean>;
+  };
+  clock?: () => number;
+}
+
+export class ActionSecurityIntegration {
+  private readonly dependencies: ActionSecurityEvaluationDependencies;
+  private readonly clock: () => number;
+
+  constructor(dependencies: ActionSecurityEvaluationDependencies) {
+    if (
+      !dependencies ||
+      typeof dependencies.authentication?.authenticate !== "function" ||
+      typeof dependencies.authorization?.authorize !== "function" ||
+      typeof dependencies.ownership?.ownsResidentReference !== "function"
+    ) {
+      throw new Error(
+        "Action security integration requires authentication, authorization, and ownership providers."
+      );
+    }
+
+    this.dependencies = dependencies;
+    this.clock = dependencies.clock ?? Date.now;
+  }
+
+  async evaluate(
+    request: ActionSecurityRequest,
+    operation: string,
+    resource: ActionSecurityResource,
+    _correlationId: string
+  ): Promise<ActionSecurityDecision> {
+    let principal: ActionSecurityPrincipal;
+
+    try {
+      principal =
+        await this.dependencies.authentication.authenticate(request);
+    } catch {
+      return {
+        allowed: false,
+        reason: "SECURITY_CHECK_FAILED",
+      };
+    }
+
+    try {
+      validatePrincipal(principal);
+
+      if (
+        typeof principal.expiresAt !== "number" ||
+        !Number.isFinite(principal.expiresAt) ||
+        principal.expiresAt <= Math.floor(this.clock() / 1000)
+      ) {
+        return {
+          allowed: false,
+          reason: "INVALID_PRINCIPAL",
+        };
+      }
+
+      if (!resource || typeof resource !== "object") {
+        return {
+          allowed: false,
+          reason: "SECURITY_CHECK_FAILED",
+        };
+      }
+
+      if (
+        resource.residentReference !== undefined &&
+        (
+          typeof resource.residentReference !== "string" ||
+          resource.residentReference.trim().length === 0
+        )
+      ) {
+        return {
+          allowed: false,
+          reason: "SECURITY_CHECK_FAILED",
+        };
+      }
+
+      if (
+        principal.roles.includes("RESIDENT") &&
+        resource.residentReference
+      ) {
+        const ownsResource =
+          await this.dependencies.ownership.ownsResidentReference({
+            principal,
+            residentReference: resource.residentReference,
+          });
+
+        if (!ownsResource) {
+          return {
+            allowed: false,
+            reason: "OWNERSHIP_DENIED",
+          };
+        }
+      }
+
+      const authorized =
+        await this.dependencies.authorization.authorize({
+          principal,
+          operation,
+          resource,
+        });
+
+      if (!authorized) {
+        return {
+          allowed: false,
+          reason: "SECURITY_CHECK_FAILED",
+        };
+      }
+
+      return {
+        allowed: true,
+        reason: "AUTHORIZED",
+      };
+    } catch {
+      return {
+        allowed: false,
+        reason: "SECURITY_CHECK_FAILED",
+      };
+    }
+  }
+}

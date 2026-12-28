@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { ActionEngineService } from "../intelligence/action-engine/service.js";
 
@@ -48,6 +48,7 @@ export class ActionEventProcessor {
 
     await this.db.processedOutboxEvent.create({
       data: {
+        id: randomUUID(),
         outboxId: record.id,
         keyDigest,
         kind: record.kind,
