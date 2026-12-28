@@ -1,3 +1,4 @@
+
 import {
   createHmac,
   randomUUID,
@@ -83,36 +84,61 @@ export class ActionAuditRepository {
   }
 
   private mapRecord(
-    record: Prisma.ActionAuditEventGetPayload<Record<string, never>>
+    record: {
+      eventId: string;
+      actionId: string;
+      sequence: number;
+      eventType: string;
+      actorType: string;
+      actorId: string | null;
+      previousStatus: string | null;
+      newStatus: string | null;
+      occurredAt: Date;
+      reason: string | null;
+      metadata: Prisma.JsonValue | null;
+      eventPayload: string | null;
+      previousHash: string | null;
+      hash: string;
+      createdAt: Date;
+    }
   ): PersistentAuditRecord {
-    const metadata =
-      record.metadata !== null &&
-      typeof record.metadata === "object" &&
-      !Array.isArray(record.metadata)
-        ? record.metadata as Record<
-            string,
-            string | number | boolean | null
-          >
-        : undefined;
-
-    const event: ActionAuditEvent = {
-      eventId: record.eventId,
-      actionId: record.actionId,
-      eventType:
-        record.eventType as ActionAuditEvent["eventType"],
-      actorType:
-        record.actorType as ActionAuditEvent["actorType"],
-      occurredAt: record.occurredAt.toISOString(),
-      ...(record.actorId !== null
-        ? { actorReference: record.actorId }
-        : {}),
-      ...(record.reason !== null
-        ? { reason: record.reason }
-        : {}),
-      ...(metadata !== undefined
-        ? { metadata }
-        : {})
-    };
+    const event: ActionAuditEvent = record.eventPayload
+      ? JSON.parse(record.eventPayload) as ActionAuditEvent
+      : {
+          eventId: record.eventId,
+          actionId: record.actionId,
+          eventType: record.eventType as ActionAuditEvent["eventType"],
+          actorType: record.actorType as ActionAuditEvent["actorType"],
+          ...(record.previousStatus !== null
+            ? {
+                previousStatus:
+                  record.previousStatus as ActionAuditEvent["previousStatus"]
+              }
+            : {}),
+          ...(record.newStatus !== null
+            ? {
+                newStatus:
+                  record.newStatus as ActionAuditEvent["newStatus"]
+              }
+            : {}),
+          ...(record.actorId !== null
+            ? { actorReference: record.actorId }
+            : {}),
+          occurredAt: record.occurredAt.toISOString(),
+          ...(record.reason !== null
+            ? { reason: record.reason }
+            : {}),
+          ...(record.metadata !== null &&
+          typeof record.metadata === "object" &&
+          !Array.isArray(record.metadata)
+            ? {
+                metadata: record.metadata as Record<
+                  string,
+                  string | number | boolean | null
+                >
+              }
+            : {})
+        };
 
     return {
       event,
@@ -123,14 +149,13 @@ export class ActionAuditRepository {
     };
   }
 
-  async append(
+  private validateEvent(
     event: ActionAuditEvent,
-    now: Date = new Date()
-  ): Promise<PersistentAuditRecord> {
+    now: Date
+  ): void {
     if (
-      !event ||
-      !event.eventId?.trim() ||
-      !event.actionId?.trim() ||
+      !event.eventId ||
+      !event.actionId ||
       !event.eventType ||
       !event.actorType ||
       !Number.isFinite(Date.parse(event.occurredAt)) ||
@@ -152,8 +177,110 @@ export class ActionAuditRepository {
     ) {
       throw new Error("Invalid audit reason");
     }
+  }
+
+  /**
+   * Append an audit event using an existing Prisma transaction.
+   *
+   * The caller owns the transaction and its isolation level.
+   * Use Serializable isolation when coordinating writes to
+   * the global audit sequence and hash chain.
+   *
+   * This method deliberately does not open a nested transaction.
+   */
+  async appendInTransaction(
+    transaction: Prisma.TransactionClient,
+    event: ActionAuditEvent,
+    now: Date = new Date()
+  ): Promise<PersistentAuditRecord> {
+    this.validateEvent(event, now);
 
     const recordedAt = now.toISOString();
+
+    const duplicate =
+      await transaction.actionAuditEvent.findUnique({
+        where: {
+          eventId: event.eventId
+        }
+      });
+
+    if (duplicate) {
+      throw new Error(
+        "Duplicate audit event identifier"
+      );
+    }
+
+    const actionCount =
+      await transaction.actionAuditEvent.count({
+        where: {
+          actionId: event.actionId
+        }
+      });
+
+    if (
+      actionCount >= this.config.maxRecordsPerAction
+    ) {
+      throw new Error(
+        "Maximum audit records reached for action"
+      );
+    }
+
+    const latest =
+      await transaction.actionAuditEvent.findFirst({
+        orderBy: {
+          sequence: "desc"
+        }
+      });
+
+    const sequence = (latest?.sequence ?? 0) + 1;
+    const previousHash = latest?.hash ?? "GENESIS";
+
+    const eventHash = this.createHash(
+      event,
+      sequence,
+      previousHash,
+      recordedAt
+    );
+
+    const created =
+      await transaction.actionAuditEvent.create({
+        data: {
+          id: randomUUID(),
+          eventId: event.eventId,
+          actionId: event.actionId,
+          sequence,
+          eventType: event.eventType,
+          actorType: event.actorType,
+          actorId: event.actorReference ?? null,
+          previousStatus: event.previousStatus ?? null,
+          newStatus: event.newStatus ?? null,
+          occurredAt: new Date(event.occurredAt),
+          reason: event.reason ?? null,
+          metadata: event.metadata !== undefined
+            ? event.metadata as Prisma.InputJsonValue
+            : undefined,
+          eventPayload: JSON.stringify(event),
+          previousHash,
+          hash: eventHash,
+          createdAt: new Date(recordedAt)
+        }
+      });
+
+    return this.mapRecord(created);
+  }
+
+  /**
+   * Standalone append operation.
+   *
+   * Retains the existing retry behavior for serializable
+   * transaction conflicts.
+   */
+  async append(
+    event: ActionAuditEvent,
+    now: Date = new Date()
+  ): Promise<PersistentAuditRecord> {
+    this.validateEvent(event, now);
+
     const maxRetries =
       this.config.maxTransactionRetries ?? 3;
 
@@ -164,79 +291,12 @@ export class ActionAuditRepository {
     ) {
       try {
         return await this.prisma.$transaction(
-          async (transaction) => {
-            const duplicate =
-              await transaction.actionAuditEvent.findUnique({
-                where: {
-                  eventId: event.eventId
-                }
-              });
-
-            if (duplicate) {
-              throw new Error(
-                "Duplicate audit event identifier"
-              );
-            }
-
-            const actionCount =
-              await transaction.actionAuditEvent.count({
-                where: {
-                  actionId: event.actionId
-                }
-              });
-
-            if (
-              actionCount >= this.config.maxRecordsPerAction
-            ) {
-              throw new Error(
-                "Maximum audit records reached for action"
-              );
-            }
-
-            const latest =
-              await transaction.actionAuditEvent.findFirst({
-                orderBy: {
-                  sequence: "desc"
-                }
-              });
-
-            const sequence =
-              (latest?.sequence ?? 0) + 1;
-
-            const previousHash =
-              latest?.hash ?? "GENESIS";
-
-            const eventHash = this.createHash(
+          async (transaction) =>
+            this.appendInTransaction(
+              transaction,
               event,
-              sequence,
-              previousHash,
-              recordedAt
-            );
-
-            const created =
-              await transaction.actionAuditEvent.create({
-                data: {
-                  id: randomUUID(),
-                  eventId: event.eventId,
-                  actionId: event.actionId,
-                  sequence,
-                  eventType: event.eventType,
-                  actorType: event.actorType,
-                  actorId: event.actorReference ?? null,
-                  occurredAt: new Date(event.occurredAt),
-                  reason: event.reason ?? null,
-                  metadata:
-                    event.metadata !== undefined
-                      ? event.metadata as Prisma.InputJsonValue
-                      : undefined,
-                  previousHash,
-                  hash: eventHash,
-                  createdAt: new Date(recordedAt)
-                }
-              });
-
-            return this.mapRecord(created);
-          },
+              now
+            ),
           {
             isolationLevel:
               Prisma.TransactionIsolationLevel.Serializable
@@ -328,8 +388,17 @@ export class ActionAuditRepository {
           valid: false,
           verifiedRecords: index,
           failedSequence: record.sequence,
+          error: "Audit sequence or hash linkage mismatch"
+        };
+      }
+
+      if (!record.eventPayload) {
+        return {
+          valid: false,
+          verifiedRecords: index,
+          failedSequence: record.sequence,
           error:
-            "Audit sequence or hash linkage mismatch"
+            "Legacy audit record has no preserved event payload; integrity cannot be verified"
         };
       }
 
