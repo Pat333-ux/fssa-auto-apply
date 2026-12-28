@@ -12,9 +12,7 @@ import { resolve } from "node:path";
 import { z } from "zod";
 
 /**
- * Environment configuration
- *
- * Keep runtime configuration validated and centralized.
+ * Environment configuration.
  */
 const environmentSchema = z.object({
   NODE_ENV: z
@@ -24,7 +22,7 @@ const environmentSchema = z.object({
   HOST: z.string().min(1).default("0.0.0.0"),
 
   PORT: z.preprocess(
-    (value) => (value === "" || value === undefined ? 3000 : value),
+    (value) => value === "" || value === undefined ? 3000 : value,
     z.coerce.number().int().min(1).max(65535),
   ),
 
@@ -52,10 +50,7 @@ export function loadRuntimeConfig(
 }
 
 /**
- * Application construction
- *
- * Exported separately so integration and test code can create
- * the application without automatically opening a network port.
+ * Build the Fastify application without starting a network listener.
  */
 export function buildServer(
   options: FastifyServerOptions = {},
@@ -82,9 +77,7 @@ export function buildServer(
   });
 
   /**
-   * Centralized error handling.
-   *
-   * Internal exception details are not returned to API clients.
+   * Centralized error handler.
    */
   app.setErrorHandler((error: FastifyError, request, reply) => {
     request.log.error(
@@ -110,52 +103,43 @@ export function buildServer(
       requestId: request.id,
     });
   });
-
   /**
    * Liveness endpoint.
-   *
-   * This confirms that the HTTP process is responding.
-   * It does not certify database or Redis availability.
+   * This does not certify database or Redis availability.
    */
-  app.get("/health", async () => {
-    return {
-      success: true,
-      service: "fssa-auto-apply",
-      status: "alive",
-      environment: config.NODE_ENV,
-      timestamp: new Date().toISOString(),
-    };
-  });
+  app.get("/health", async () => ({
+    success: true,
+    service: "fssa-auto-apply",
+    status: "alive",
+    environment: config.NODE_ENV,
+    timestamp: new Date().toISOString(),
+  }));
 
   /**
    * API information endpoint.
    */
-  app.get("/api/v1", async () => {
-    return {
-      success: true,
-      service: "BEAST 3.0 FSSA Runtime",
-      apiVersion: "1.0.0",
-      status: "operational",
-    };
-  });
+  app.get("/api/v1", async () => ({
+    success: true,
+    service: "BEAST 3.0 FSSA Runtime",
+    apiVersion: "1.0.0",
+    status: "operational",
+  }));
 
   /**
    * Root endpoint.
    */
-  app.get("/", async () => {
-    return {
-      service: "BEAST 3.0 FSSA Civic Governance Runtime",
-      status: "running",
-      health: "/health",
-      api: "/api/v1",
-    };
-  });
+  app.get("/", async () => ({
+    service: "BEAST 3.0 FSSA Civic Governance Runtime",
+    status: "running",
+    health: "/health",
+    api: "/api/v1",
+  }));
 
   return app;
 }
 
 /**
- * Server startup
+ * Start the API server.
  */
 export async function startServer(): Promise<FastifyInstance> {
   const config = loadRuntimeConfig();
@@ -213,8 +197,7 @@ export async function startServer(): Promise<FastifyInstance> {
 }
 
 /**
- * Start only when this file is the executed application entry point.
- * Importing buildServer() from tests will not start a network server.
+ * Start only when executed directly.
  */
 const isMainModule =
   process.argv[1] !== undefined &&

@@ -88,55 +88,25 @@ export class ActionOrchestrator {
         this.recommendationEngine.generate(
           action,
           assessment,
+          { residentReference: action.residentReference },
+          now
+        );
+
+      const lifecycleResult =
+        this.lifecycleManager.transition(
+          action,
           {
-            residentReference: action.residentReference,
-            applicationReference: action.applicationReference
+            actionId: action.actionId,
+            targetStatus: action.status,
+            actorType: "SYSTEM",
+            actorReference: "ACTION_ORCHESTRATOR",
+            reason: recommendation.rationale
           },
           now
         );
 
-      const detectedEvent: ActionAuditEvent = {
-        eventId: crypto.randomUUID(),
-        actionId: action.actionId,
-        eventType: "ACTION_DETECTED",
-        newStatus: action.status,
-        actorType: "SYSTEM",
-        actorReference: request.actorReference,
-        reason: "Resident action passed validation and intelligence assessment",
-        occurredAt: now.toISOString()
-      };
-
-      const priorityEvent: ActionAuditEvent = {
-        eventId: crypto.randomUUID(),
-        actionId: action.actionId,
-        eventType: "PRIORITY_ASSESSED",
-        actorType: "SYSTEM",
-        reason: assessment.explanation,
-        occurredAt: now.toISOString(),
-        metadata: {
-          priority: assessment.priority,
-          rulesetVersion: this.priorityEngine
-            ? "2.0.0"
-            : "unknown"
-        }
-      };
-
-      const recommendationEvent: ActionAuditEvent = {
-        eventId: crypto.randomUUID(),
-        actionId: action.actionId,
-        eventType: "RECOMMENDATION_CREATED",
-        actorType: "SYSTEM",
-        reason: recommendation.rationale,
-        occurredAt: now.toISOString()
-      };
-
-      for (const event of [
-        detectedEvent,
-        priorityEvent,
-        recommendationEvent
-      ]) {
-        this.auditEngine.record(event, now);
-        auditEvents.push(event);
+      if (lifecycleResult.success && lifecycleResult.auditEvent) {
+        auditEvents.push(lifecycleResult.auditEvent);
       }
 
       return {
@@ -159,7 +129,15 @@ export class ActionOrchestrator {
     }
   }
 
-  transition(
+  /**
+   * Validate a proposed lifecycle transition without
+   * recording it in the in-memory audit engine.
+   *
+   * This allows a persistence service to coordinate
+   * the status update and durable audit event inside
+   * a database transaction.
+   */
+  previewTransition(
     action: ResidentAction,
     targetStatus: ResidentAction["status"],
     actorType: "SYSTEM" | "OPERATOR" | "RESIDENT",
@@ -167,7 +145,7 @@ export class ActionOrchestrator {
     reason?: string,
     now: Date = new Date()
   ) {
-    const result = this.lifecycleManager.transition(
+    return this.lifecycleManager.transition(
       action,
       {
         actionId: action.actionId,
@@ -176,6 +154,30 @@ export class ActionOrchestrator {
         actorReference,
         reason
       },
+      now
+    );
+  }
+
+  /**
+   * Perform a lifecycle transition and record its
+   * event in the existing in-memory audit engine.
+   *
+   * Retained for existing callers.
+   */
+  transition(
+    action: ResidentAction,
+    targetStatus: ResidentAction["status"],
+    actorType: "SYSTEM" | "OPERATOR" | "RESIDENT",
+    actorReference?: string,
+    reason?: string,
+    now: Date = new Date()
+  ) {
+    const result = this.previewTransition(
+      action,
+      targetStatus,
+      actorType,
+      actorReference,
+      reason,
       now
     );
 

@@ -98,6 +98,9 @@ export class ActionEngineService {
     this.config = config;
   }
 
+  /**
+   * Process and persist an evaluated resident action.
+   */
   async process(
     action: ResidentAction,
     metadata: {
@@ -233,6 +236,9 @@ export class ActionEngineService {
     };
   }
 
+  /**
+   * Convert a deadline event into an action.
+   */
   async ingestDeadlineEvent(
     event: DeadlineEventRequest
   ): Promise<ActionEngineResult> {
@@ -312,6 +318,9 @@ export class ActionEngineService {
     });
   }
 
+  /**
+   * Retrieve actions for a resident and sort by priority.
+   */
   async listPrioritizedActions(
     request: ActionListRequest
   ): Promise<unknown[]> {
@@ -360,6 +369,9 @@ export class ActionEngineService {
     });
   }
 
+  /**
+   * Apply an authorized lifecycle transition.
+   */
   async recordTransition(
     request: ActionTransitionRequest
   ): Promise<unknown> {
@@ -474,6 +486,9 @@ export class ActionEngineService {
     };
   }
 
+  /**
+   * Verify the orchestrator's audit chain.
+   */
   verifyAuditChain(): ReturnType<ActionOrchestrator["verifyAuditChain"]> {
     return this.orchestrator.verifyAuditChain();
   }

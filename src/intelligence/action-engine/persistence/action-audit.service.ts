@@ -1,5 +1,9 @@
 
 import {
+  Prisma
+} from "@prisma/client";
+
+import {
   ActionAuditRepository,
   type PersistentAuditRecord
 } from "./action-audit.repository.js";
@@ -35,7 +39,8 @@ export class ActionAuditService {
   }
 
   /**
-   * Persist a new audit event.
+   * Persist a new audit event using the repository's
+   * standalone transaction workflow.
    */
   async record(
     event: ActionAuditEvent,
@@ -47,21 +52,24 @@ export class ActionAuditService {
   }
 
   /**
-   * Record an audit event inside an existing
-   * Prisma transaction.
+   * Persist an audit event inside an existing Prisma
+   * transaction.
+   *
+   * The caller owns the transaction and must use a
+   * serializable transaction with appropriate retry
+   * handling for transaction conflicts.
    */
   async recordInTransaction(
-    transaction: import("@prisma/client").Prisma.TransactionClient,
+    transaction: Prisma.TransactionClient,
     event: ActionAuditEvent,
     now: Date = new Date()
   ): Promise<PersistentAuditRecord> {
     this.validateEvent(event);
 
-    if (
-      !(now instanceof Date) ||
-      !Number.isFinite(now.getTime())
-    ) {
-      throw new Error("Invalid audit timestamp");
+    if (!transaction) {
+      throw new Error(
+        "A Prisma transaction is required for audit persistence"
+      );
     }
 
     return this.repository.appendInTransaction(
