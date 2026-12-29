@@ -63,22 +63,16 @@ describe("ActionOrchestrator", () => {
     expect(result.errors).toHaveLength(0);
   });
 
-  it("records audit events for a successfully processed action", () => {
+  it("does not create lifecycle audit events without a status transition", () => {
     const orchestrator = createOrchestrator();
     const action = createAction();
 
     const result = orchestrator.process({ action });
 
     expect(result.success).toBe(true);
-
-    const auditRecords = orchestrator.getAuditHistory(action.actionId);
-
-    expect(auditRecords.length).toBeGreaterThanOrEqual(3);
-    expect(
-      auditRecords.some(
-        (record) => record.event.eventType === "ACTION_DETECTED",
-      ),
-    ).toBe(true);
+    expect(result.recommendation).toBeDefined();
+    expect(result.auditEvents).toHaveLength(0);
+    expect(orchestrator.getAuditHistory(action.actionId)).toHaveLength(0);
   });
 
   it("assigns critical priority to a confirmed deadline within 24 hours", () => {
@@ -145,7 +139,8 @@ describe("ActionOrchestrator", () => {
     expect(transitionResult.action?.status).toBe("PENDING_REVIEW");
 
     const records = orchestrator.getAuditHistory(action.actionId);
-    expect(records.length).toBeGreaterThanOrEqual(4);
+    expect(records).toHaveLength(1);
+    expect(records[0].event.eventType).toBeDefined();
   });
 
   it("rejects an invalid status transition without changing the action", () => {

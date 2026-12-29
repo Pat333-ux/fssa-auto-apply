@@ -14,9 +14,8 @@ import type {
   ActionTransitionPrincipal
 } from "../intelligence/action-engine/service.js";
 
-import {
-  requireJOSEAuth,
-  requireResidentOwnership
+import type {
+  ResidentAuthMiddleware
 } from "../middleware/auth.js";
 
 const ActionQuerySchema = z.object({
@@ -57,14 +56,25 @@ const DISCLAIMER =
 
 export async function registerActionIntelligenceRoutes(
   app: FastifyInstance,
-  engine: ActionEngineService
+  engine: ActionEngineService,
+  auth: ResidentAuthMiddleware
 ): Promise<void> {
+  if (
+    !auth ||
+    typeof auth.requireJOSEAuth !== "function" ||
+    typeof auth.requireResidentOwnership !== "function"
+  ) {
+    throw new Error(
+      "Resident authentication middleware is required."
+    );
+  }
+
   app.get(
     "/api/v1/residents/:residentId/actions",
     {
       preHandler: [
-        requireJOSEAuth,
-        requireResidentOwnership("residentId")
+        auth.requireJOSEAuth,
+        auth.requireResidentOwnership("residentId")
       ]
     },
     async (
@@ -72,10 +82,10 @@ export async function registerActionIntelligenceRoutes(
       reply: FastifyReply
     ) => {
       const parsed = ActionQuerySchema.safeParse({
+        ...(request.query as Record<string, unknown>),
         residentId: (
           request.params as { residentId?: string }
-        ).residentId,
-        ...(request.query as Record<string, unknown>)
+        ).residentId
       });
 
       if (!parsed.success) {
@@ -99,8 +109,8 @@ export async function registerActionIntelligenceRoutes(
     "/api/v1/actions/transitions",
     {
       preHandler: [
-        requireJOSEAuth,
-        requireResidentOwnership("residentId")
+        auth.requireJOSEAuth,
+        auth.requireResidentOwnership("residentId")
       ]
     },
     async (

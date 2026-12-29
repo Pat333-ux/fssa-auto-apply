@@ -106,8 +106,13 @@ function addDays(value: Date, days: number): string {
 function assertAccess(
   actor: AppealActor,
   action: AppealAction,
+  appeal: AppealRecord,
 ): void {
-  const decision = evaluateAppealAccess({ actor, action } as Parameters<typeof evaluateAppealAccess>[0]);
+  const decision = evaluateAppealAccess({
+    actor,
+    action,
+    appeal,
+  });
   if (!decision.allowed) {
     throw new AppealCoordinationError(
       "The actor is not authorized to perform this appeal operation.",
@@ -158,8 +163,6 @@ export class AppealCoordinationService {
     actor: AppealActor,
     request: CreateAppealRequest,
   ): Promise<AppealRecord> {
-    assertAccess(actor, "CREATE");
-
     const now = isoNow(this.clock);
     const appealId = AppealIdSchema.parse(this.ids.next());
 
@@ -168,15 +171,15 @@ export class AppealCoordinationService {
       residentId,
       program: request.program,
       appealType: request.appealType,
-      relatedCaseId: request.relatedCaseId,
-      relatedDecisionId: request.relatedDecisionId,
+      relatedCaseId: request.relatedCaseId ?? null,
+      relatedDecisionId: request.relatedDecisionId ?? null,
       agencyReference: null,
       status: "DRAFT",
       priority: "NORMAL",
       title: request.title,
       residentStatement: request.residentStatement,
       requestedOutcome: request.requestedOutcome,
-      submissionChannel: request.submissionChannel ?? "PORTAL",
+      submissionChannel: request.submissionChannel ?? "ONLINE",
       submittedAt: null,
       acknowledgedAt: null,
       responseDueAt: null,
@@ -190,6 +193,8 @@ export class AppealCoordinationService {
       closedAt: null,
       version: 1,
     });
+
+    assertAccess(actor, "CREATE", record);
 
     await this.repository.transaction(async (repository) => {
       await repository.create(record);
@@ -218,11 +223,10 @@ export class AppealCoordinationService {
     appealId: string,
     actor: AppealActor,
   ): Promise<AppealRecord> {
-    assertAccess(actor, "SUBMIT");
-
     return this.changeStatus(
       appealId,
       actor,
+      "SUBMIT",
       "SUBMITTED",
       "APPEAL_SUBMITTED",
       (record, now) => ({
@@ -240,11 +244,10 @@ export class AppealCoordinationService {
     appealId: string,
     actor: AppealActor,
   ): Promise<AppealRecord> {
-    assertAccess(actor, "UPDATE");
-
     return this.changeStatus(
       appealId,
       actor,
+      "UPDATE",
       "ACKNOWLEDGED",
       "APPEAL_ACKNOWLEDGED",
       (record, now) => ({
@@ -258,13 +261,13 @@ export class AppealCoordinationService {
     actor: AppealActor,
     request: UpdateAppealRequest,
   ): Promise<AppealRecord> {
-    assertAccess(actor, "UPDATE");
-
     return this.repository.transaction(async (repository) => {
       const current = await this.requireAppeal(
         repository,
         request.appealId,
       );
+
+      assertAccess(actor, "UPDATE", current);
 
       if (current.version !== request.expectedVersion) {
         throw new AppealCoordinationError(
@@ -349,26 +352,18 @@ export class AppealCoordinationService {
     documentId: string,
     description: string,
   ): Promise<AppealEvidenceReference> {
-    assertAccess(actor, "ADD_EVIDENCE");
-
     const parsedAppealId = AppealIdSchema.parse(appealId);
     const parsedEvidenceId = EvidenceIdSchema.parse(this.ids.next());
 
-    const evidence = AppealEvidenceReferenceSchema.parse({
-      evidenceId: parsedEvidenceId,
-      appealId: parsedAppealId,
-      residentId,
-      documentId,
-      description,
-      submittedBy: actor.actorId,
-      submittedAt: isoNow(this.clock),
-    });
+    let evidence!: AppealEvidenceReference;
 
     await this.repository.transaction(async (repository) => {
       const appeal = await this.requireAppeal(
         repository,
         parsedAppealId,
       );
+
+      assertAccess(actor, "ADD_EVIDENCE", appeal);
 
       if (appeal.residentId !== residentId) {
         throw new AppealCoordinationError(
@@ -387,12 +382,25 @@ export class AppealCoordinationService {
         );
       }
 
+      evidence = AppealEvidenceReferenceSchema.parse({
+        evidenceId: parsedEvidenceId,
+        appealId: parsedAppealId,
+        evidenceType: "OTHER",
+        storageReference: documentId,
+        description: description || null,
+        submittedBy: actor.actorId,
+        submittedAt: isoNow(this.clock),
+        verified: false,
+        verifiedBy: null,
+        verifiedAt: null,
+      });
+
       await repository.addEvidence(evidence);
 
       await this.audit.append({
         eventId: this.ids.next(),
         appealId: parsedAppealId,
-        residentId: parsedAppealId,
+        residentId: appeal.residentId,
         eventType: "APPEAL_EVIDENCE_ADDED",
         previousStatus: null,
         newStatus: null,
@@ -412,12 +420,13 @@ export class AppealCoordinationService {
     appealId: string,
     actor: AppealActor,
   ): Promise<AppealRecord> {
-    assertAccess(actor, "VIEW");
-
-    return this.requireAppeal(
+    const appeal = await this.requireAppeal(
       this.repository,
       AppealIdSchema.parse(appealId),
     );
+
+    assertAccess(actor, "VIEW", appeal);
+    return appeal;
   }
 
   async listResidentAppeals(
@@ -425,8 +434,6 @@ export class AppealCoordinationService {
     actor: AppealActor,
     options: { limit?: number; offset?: number } = {},
   ): Promise<AppealRecord[]> {
-    assertAccess(actor, "VIEW");
-
     const limit = options.limit ?? 50;
     const offset = options.offset ?? 0;
 
@@ -443,23 +450,57 @@ export class AppealCoordinationService {
       );
     }
 
-    return this.repository.findByResident(residentId, {
+    const appeals = await this.repository.findByResident(residentId, {
       limit,
       offset,
     });
+
+    if (appeals.length === 0) {
+      const residentOwnsRequestedScope =
+        actor.actorType === "RESIDENT" &&
+        actor.residentId === residentId;
+
+      const staffCanView =
+        actor.actorType === "CASE_WORKER" ||
+        actor.actorType === "AGENCY_WORKER" ||
+        actor.actorType === "OVERSIGHT" ||
+        actor.actorType === "HEARING_OFFICER";
+
+      if (!residentOwnsRequestedScope && !staffCanView) {
+        throw new AppealCoordinationError(
+          "The actor is not authorized to view this resident's appeals.",
+          "FORBIDDEN",
+        );
+      }
+
+      return appeals;
+    }
+
+    for (const appeal of appeals) {
+      if (appeal.residentId !== residentId) {
+        throw new AppealCoordinationError(
+          "The repository returned an appeal outside the requested resident scope.",
+          "FORBIDDEN",
+        );
+      }
+
+      assertAccess(actor, "VIEW", appeal);
+    }
+
+    return appeals;
   }
 
   async escalateOverdueAppeal(
     appealId: string,
     actor: AppealActor,
   ): Promise<AppealRecord> {
-    assertAccess(actor, "ESCALATE");
-
     return this.repository.transaction(async (repository) => {
       const current = await this.requireAppeal(
         repository,
         AppealIdSchema.parse(appealId),
       );
+
+      assertAccess(actor, "ESCALATE", current);
 
       if (!isAppealResponseOverdue(current, this.clock.now())) {
         throw new AppealCoordinationError(
@@ -514,12 +555,12 @@ export class AppealCoordinationService {
     appealId: string,
     actor: AppealActor,
   ): Promise<AppealEvidenceReference[]> {
-    assertAccess(actor, "VIEW");
-
     const appeal = await this.requireAppeal(
       this.repository,
       AppealIdSchema.parse(appealId),
     );
+
+    assertAccess(actor, "VIEW", appeal);
 
     return this.repository.findEvidence(appeal.appealId);
   }
@@ -527,6 +568,7 @@ export class AppealCoordinationService {
   private async changeStatus(
     appealId: string,
     actor: AppealActor,
+    action: AppealAction,
     nextStatus: AppealRecord["status"],
     eventType: AppealEvent["eventType"],
     enrich: (
@@ -540,6 +582,7 @@ export class AppealCoordinationService {
         AppealIdSchema.parse(appealId),
       );
 
+      assertAccess(actor, action, current);
       assertTransition(current.status, nextStatus);
 
       const now = isoNow(this.clock);

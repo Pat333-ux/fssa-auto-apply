@@ -1,300 +1,212 @@
-
 import { describe, expect, it, vi } from "vitest";
 
 import {
   ActionExplainerService,
-  ActionExplainerError,
+  ExplanationInputSchema,
 } from "../src/services/action-explainer.js";
 
 import type {
-  ActionExplanationRepository,
-  ActionExplanationAuditWriter,
+  ExplanationInput,
 } from "../src/services/action-explainer.js";
 
-import type {
-  ActionExplanation,
-} from "../src/services/action-explainer.js";
-
-function createExplanation(
-  overrides: Partial<ActionExplanation> = {},
-): ActionExplanation {
-  return {
-    explanationId: "explanation-001",
-    residentId: "resident-001",
-    actionId: "action-001",
-    actionType: "DOCUMENT_REQUESTED",
-    title: "Additional information requested",
-    explanation:
-      "Additional information is needed to continue reviewing this request.",
-    nextSteps: [
-      "Review the requested information.",
-      "Submit the required documents.",
-    ],
-    createdAt: "2026-12-24T12:00:00.000Z",
-    version: 1,
-    ...overrides,
-  } as ActionExplanation;
-}
-
-function createRepository(
-  initial: ActionExplanation[] = [],
-): ActionExplanationRepository {
-  const records = new Map(
-    initial.map((record) => [
-      record.explanationId,
-      record,
-    ]),
-  );
-
-  return {
-    async create(record) {
-      if (records.has(record.explanationId)) {
-        throw new Error("Duplicate explanation identifier");
-      }
-
-      records.set(record.explanationId, record);
-      return record;
-    },
-
-    async findById(explanationId) {
-      return records.get(explanationId) ?? null;
-    },
-
-    async findByResident(residentId) {
-      return [...records.values()].filter(
-        (record) => record.residentId === residentId,
-      );
-    },
-  } as ActionExplanationRepository;
-}
-
-function createAuditWriter(): ActionExplanationAuditWriter {
-  return {
-    write: vi.fn(async () => undefined),
-  };
-}
-
-function createService(
-  repository: ActionExplanationRepository,
-  auditWriter: ActionExplanationAuditWriter,
-) {
-  return new ActionExplainerService({
-    repository,
-    auditWriter,
-    idGenerator: () => "generated-explanation-id",
-    clock: () => new Date("2026-12-24T12:00:00.000Z"),
-  });
-}
-
-const residentActor = {
-  actorId: "resident-001",
-  role: "resident",
+const baseInput: ExplanationInput = {
+  actionId: "action-001",
   residentId: "resident-001",
-};
-
-const caseWorkerActor = {
-  actorId: "worker-001",
-  role: "case_worker",
-  residentId: "resident-001",
+  category: "DOCUMENT_REQUEST",
+  actionCode: "DOCUMENT_REQUESTED",
+  actionLabel: "Additional information requested",
+  effectiveAt: "2026-12-28T09:00:00.000Z",
+  audience: "RESIDENT",
+  status: "REQUIRES_INFORMATION",
+  reasons: [
+    {
+      code: "MISSING_DOCUMENT",
+      title: "Document required",
+      description: "Additional information is needed to continue processing.",
+      source: "POLICY_RULE",
+      sourceReference: "POLICY-001",
+    },
+  ],
+  nextSteps: [
+    {
+      label: "Submit the requested documents.",
+      description: "Provide the outstanding documents for review.",
+      dueAt: "2027-01-10T17:00:00.000Z",
+      required: true,
+    },
+  ],
+  contactInstructions: "Contact your assigned case worker if you need help.",
+  appealInformation: "You may request a review if you disagree with an applicable decision.",
+  policyReferences: [
+    {
+      title: "Document Verification Policy",
+      reference: "POLICY-001",
+    },
+  ],
+  generatedAt: "2026-12-28T09:05:00.000Z",
 };
 
 describe("ActionExplainerService", () => {
-  it("creates an explanation for an administrative action", async () => {
-    const repository = createRepository();
-    const auditWriter = createAuditWriter();
+  it("generates an explanation from a valid action input", async () => {
+    const service = new ActionExplainerService();
 
-    const service = createService(
-      repository,
-      auditWriter,
-    );
+    const result = await service.explain(baseInput);
 
-    const result = await service.createExplanation(
-      {
-        residentId: "resident-001",
-        actionId: "action-001",
-        actionType: "DOCUMENT_REQUESTED",
-        title: "Additional information requested",
-        explanation:
-          "Additional information is needed to continue reviewing this request.",
-        nextSteps: [
-          "Review the requested information.",
-          "Submit the required documents.",
-        ],
-      },
-      caseWorkerActor,
-    );
-
-    expect(result.residentId).toBe("resident-001");
     expect(result.actionId).toBe("action-001");
-    expect(result.nextSteps).toHaveLength(2);
-    expect(auditWriter.write).toHaveBeenCalledTimes(1);
+    expect(result.audience).toBe("RESIDENT");
+    expect(result.heading).toBe(
+      "An update about your benefits or services",
+    );
+    expect(result.explanationVersion).toBe("1.0.0");
   });
 
-  it("rejects a resident creating an explanation for another resident", async () => {
-    const service = createService(
-      createRepository(),
-      createAuditWriter(),
+  it("provides a clear summary of the action status", async () => {
+    const service = new ActionExplainerService();
+
+    const result = await service.explain(baseInput);
+
+    expect(result.summary).toBe(
+      "Additional information is needed before processing can continue.",
     );
-
-    await expect(
-      service.createExplanation(
-        {
-          residentId: "resident-002",
-          actionId: "action-002",
-          actionType: "DOCUMENT_REQUESTED",
-          title: "Additional information requested",
-          explanation: "Please provide additional information.",
-          nextSteps: ["Submit the requested documents."],
-        },
-        residentActor,
-      ),
-    ).rejects.toBeInstanceOf(ActionExplainerError);
-  });
-
-  it("allows a resident to retrieve their own explanation", async () => {
-    const record = createExplanation();
-
-    const service = createService(
-      createRepository([record]),
-      createAuditWriter(),
-    );
-
-    const result = await service.getExplanation(
-      record.explanationId,
-      residentActor,
-    );
-
-    expect(result?.explanationId).toBe(
-      record.explanationId,
+    expect(result.whatHappened).toContain(
+      "Additional information requested: Additional information is needed before processing can continue.",
     );
   });
 
-  it("rejects a resident retrieving another resident's explanation", async () => {
-    const record = createExplanation({
-      residentId: "resident-002",
-    });
+  it("preserves the reasons and their source references", async () => {
+    const service = new ActionExplainerService();
 
-    const service = createService(
-      createRepository([record]),
-      createAuditWriter(),
-    );
+    const result = await service.explain(baseInput);
 
-    await expect(
-      service.getExplanation(
-        record.explanationId,
-        residentActor,
-      ),
-    ).rejects.toBeInstanceOf(ActionExplainerError);
-  });
-
-  it("allows an authorized case worker to retrieve an assigned resident's explanation", async () => {
-    const record = createExplanation();
-
-    const service = createService(
-      createRepository([record]),
-      createAuditWriter(),
-    );
-
-    const result = await service.getExplanation(
-      record.explanationId,
-      caseWorkerActor,
-    );
-
-    expect(result?.residentId).toBe("resident-001");
-  });
-
-  it("records explanation creation in the audit writer", async () => {
-    const auditWriter = createAuditWriter();
-
-    const service = createService(
-      createRepository(),
-      auditWriter,
-    );
-
-    await service.createExplanation(
+    expect(result.whyItHappened).toEqual([
       {
-        residentId: "resident-001",
-        actionId: "action-001",
-        actionType: "DOCUMENT_REQUESTED",
-        title: "Additional information requested",
-        explanation: "Please provide additional information.",
-        nextSteps: ["Submit the requested documents."],
+        reasonCode: "MISSING_DOCUMENT",
+        explanation:
+          "Additional information is needed to continue processing.",
+        source: "POLICY_RULE",
+        sourceReference: "POLICY-001",
       },
-      caseWorkerActor,
-    );
-
-    expect(auditWriter.write).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not mutate an existing explanation", async () => {
-    const record = createExplanation();
-    const original = { ...record };
-
-    const service = createService(
-      createRepository([record]),
-      createAuditWriter(),
-    );
-
-    await service.getExplanation(
-      record.explanationId,
-      residentActor,
-    );
-
-    expect(record).toEqual(original);
-  });
-
-  it("returns null when an explanation does not exist", async () => {
-    const service = createService(
-      createRepository(),
-      createAuditWriter(),
-    );
-
-    const result = await service.getExplanation(
-      "missing-explanation",
-      residentActor,
-    );
-
-    expect(result).toBeNull();
-  });
-
-  it("preserves understandable next steps in the explanation", async () => {
-    const record = createExplanation({
-      nextSteps: [
-        "Review the notice.",
-        "Contact your assigned case worker.",
-        "Submit the requested documents.",
-      ],
-    });
-
-    const service = createService(
-      createRepository([record]),
-      createAuditWriter(),
-    );
-
-    const result = await service.getExplanation(
-      record.explanationId,
-      residentActor,
-    );
-
-    expect(result?.nextSteps).toEqual([
-      "Review the notice.",
-      "Contact your assigned case worker.",
-      "Submit the requested documents.",
     ]);
   });
 
+  it("preserves understandable next steps and deadlines", async () => {
+    const service = new ActionExplainerService();
+
+    const result = await service.explain(baseInput);
+
+    expect(result.whatHappensNext).toEqual([
+      {
+        step: "Submit the requested documents.",
+        details: "Provide the outstanding documents for review.",
+        dueAt: "2027-01-10T17:00:00.000Z",
+        required: true,
+      },
+    ]);
+  });
+
+  it("preserves contact instructions, appeal information, and policy references", async () => {
+    const service = new ActionExplainerService();
+
+    const result = await service.explain(baseInput);
+
+    expect(result.contactInstructions).toBe(
+      baseInput.contactInstructions,
+    );
+    expect(result.appealInformation).toBe(
+      baseInput.appealInformation,
+    );
+    expect(result.policyReferences).toEqual(
+      baseInput.policyReferences,
+    );
+  });
+
+  it("uses audience-specific administrative wording", async () => {
+    const service = new ActionExplainerService();
+
+    const representativeResult = await service.explain({
+      ...baseInput,
+      audience: "AUTHORIZED_REPRESENTATIVE",
+    });
+
+    const oversightResult = await service.explain({
+      ...baseInput,
+      audience: "OVERSIGHT",
+    });
+
+    const caseWorkerResult = await service.explain({
+      ...baseInput,
+      audience: "CASE_WORKER",
+    });
+
+    expect(representativeResult.heading).toBe(
+      "Resident benefits and services update",
+    );
+    expect(oversightResult.heading).toBe(
+      "Administrative action explanation",
+    );
+    expect(caseWorkerResult.heading).toBe(
+      "DOCUMENT REQUEST action update",
+    );
+  });
+
+  it("records an audit event when an audit dependency is provided", async () => {
+    const record = vi.fn().mockResolvedValue(undefined);
+
+    const service = new ActionExplainerService({
+      audit: { record },
+    });
+
+    await service.explain(baseInput);
+
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledWith({
+      actionId: "action-001",
+      residentId: "resident-001",
+      audience: "RESIDENT",
+      generatedAt: "2026-12-28T09:05:00.000Z",
+      explanationVersion: "1.0.0",
+    });
+  });
+
+  it("does not require an audit dependency", async () => {
+    const service = new ActionExplainerService();
+
+    await expect(
+      service.explain(baseInput),
+    ).resolves.toMatchObject({
+      actionId: "action-001",
+      explanationVersion: "1.0.0",
+    });
+  });
+
+  it("rejects invalid explanation input", async () => {
+    const service = new ActionExplainerService();
+
+    await expect(
+      service.explain({
+        ...baseInput,
+        actionId: "",
+      } as ExplanationInput),
+    ).rejects.toThrow();
+  });
+
+  it("validates the input using the exported schema", () => {
+    expect(
+      ExplanationInputSchema.safeParse(baseInput).success,
+    ).toBe(true);
+
+    expect(
+      ExplanationInputSchema.safeParse({
+        ...baseInput,
+        status: "UNKNOWN_STATUS",
+      }).success,
+    ).toBe(false);
+  });
+
   it("does not turn an explanation into a final eligibility decision", async () => {
-    const record = createExplanation();
+    const service = new ActionExplainerService();
 
-    const service = createService(
-      createRepository([record]),
-      createAuditWriter(),
-    );
-
-    const result = await service.getExplanation(
-      record.explanationId,
-      residentActor,
-    );
+    const result = await service.explain(baseInput);
 
     expect(result).not.toHaveProperty("eligibilityDecision");
     expect(result).not.toHaveProperty("benefitApproval");

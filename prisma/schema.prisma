@@ -3,8 +3,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider          = "postgresql"
+  url               = env("DATABASE_URL")
+  shadowDatabaseUrl = env("SHADOW_DATABASE_URL")
 }
 
 enum ProgramType {
@@ -45,6 +46,58 @@ enum OutboxStatus {
   DEAD_LETTER
 }
 
+enum ResidentBenefitProgram {
+  SNAP
+  MEDICAID
+  TANF
+  CCDF
+  LIHEAP
+  GENERAL_SERVICES
+}
+
+enum ResidentConsentPurpose {
+  APPLICATION_COORDINATION
+  DOCUMENT_COORDINATION
+  DEADLINE_MONITORING
+  REDETERMINATION_SUPPORT
+  APPEAL_COORDINATION
+  CASE_MANAGEMENT
+  RESIDENT_SUPPORT
+  AUTHORIZED_INTEGRATION
+}
+
+enum ResidentConsentPermission {
+  READ_APPLICATION_STATUS
+  READ_OBLIGATIONS
+  READ_DEADLINES
+  READ_DOCUMENT_METADATA
+  UPDATE_COORDINATION_RECORDS
+  CREATE_COORDINATION_RECORDS
+  RECEIVE_NOTIFICATIONS
+  SHARE_WITH_AUTHORIZED_SERVICE
+}
+
+enum ResidentConsentRecipient {
+  FSSA_AUTO_APPLY
+  UNIFIED_RESIDENT_SERVICES
+  PUBLIC_BENEFITS_MODERNIZATION
+  FAMILY_STABILITY_PREVENTION
+  PERFORMANCE_ACCOUNTABILITY
+  BEAST_INTEGRATION_GATEWAY
+}
+
+enum ResidentConsentStatus {
+  ACTIVE
+  REVOKED
+  EXPIRED
+}
+
+enum ResidentConsentAuditAction {
+  CONSENT_CREATED
+  CONSENT_REVOKED
+  CONSENT_EXPIRED
+}
+
 model ApplicationCase {
   id                 String          @id @default(uuid())
   caseRef            String          @unique
@@ -79,6 +132,48 @@ model ConsentRecord {
   applicationCase ApplicationCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
 
   @@index([caseId, status])
+}
+
+// PHASE 8 — RESIDENT-OWNED CONSENT LIFECYCLE
+
+model ResidentConsent {
+  consentId       String                      @id @default(uuid()) @map("consent_id")
+  residentId      String                      @map("resident_id")
+  contractVersion String                      @map("contract_version")
+  purpose         ResidentConsentPurpose
+  programs        ResidentBenefitProgram[]
+  permissions     ResidentConsentPermission[]
+  recipient       ResidentConsentRecipient
+  status          ResidentConsentStatus       @default(ACTIVE)
+  issuedAt        DateTime                    @map("issued_at")
+  expiresAt       DateTime                    @map("expires_at")
+  createdAt       DateTime                    @default(now()) @map("created_at")
+  updatedAt       DateTime                    @updatedAt @map("updated_at")
+  revokedAt       DateTime?                   @map("revoked_at")
+
+  auditEvents ResidentConsentAuditEvent[]
+
+  @@index([residentId, status])
+  @@index([residentId, purpose, recipient, status])
+  @@index([expiresAt, status])
+  @@map("resident_consents")
+}
+
+model ResidentConsentAuditEvent {
+  id         String                     @id @default(uuid())
+  consentId  String                     @map("consent_id")
+  residentId String                     @map("resident_id")
+  action     ResidentConsentAuditAction
+  occurredAt DateTime                   @map("occurred_at")
+  actorId    String                     @map("actor_id")
+  reason     String?
+
+  consent ResidentConsent @relation(fields: [consentId], references: [consentId], onDelete: Restrict)
+
+  @@index([consentId, occurredAt])
+  @@index([residentId, occurredAt])
+  @@index([action, occurredAt])
+  @@map("resident_consent_audit_events")
 }
 
 model AgencyNotice {
@@ -247,7 +342,7 @@ model ActionAuditEvent {
   occurredAt     DateTime
   reason         String?
   metadata       Json?
-  eventPayload  String?  @db.Text
+  eventPayload   String?  @db.Text
   previousHash   String?
   hash           String   @unique
   createdAt      DateTime @default(now())
@@ -284,4 +379,58 @@ model ActionProcessedEvent {
   @@index([correlationId])
   @@index([persistedAt])
   @@map("action_processed_events")
+}
+
+// PHASE 9 — RESIDENT IDENTITY FOUNDATION
+
+enum ResidentIdentityStatus {
+  ACTIVE
+  DISABLED
+  REVOKED
+}
+
+model ResidentIdentity {
+  identityId String @id @default(uuid()) @map("identity_id")
+
+  residentId String @map("resident_id")
+
+  issuer  String
+  subject String
+
+  status ResidentIdentityStatus @default(ACTIVE)
+
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+  disabledAt DateTime? @map("disabled_at")
+  revokedAt  DateTime? @map("revoked_at")
+
+  auditEvents ResidentIdentityAuditEvent[]
+
+  @@unique([issuer, subject])
+  @@index([residentId, status])
+  @@index([status])
+  @@map("resident_identities")
+}
+
+enum ResidentIdentityAuditAction {
+  IDENTITY_CREATED
+  IDENTITY_DISABLED
+  IDENTITY_REVOKED
+}
+
+model ResidentIdentityAuditEvent {
+  id         String                      @id @default(uuid())
+  identityId String                      @map("identity_id")
+  residentId String                      @map("resident_id")
+  action     ResidentIdentityAuditAction
+  occurredAt DateTime                    @map("occurred_at")
+  actorId    String                      @map("actor_id")
+  reason     String?
+
+  identity ResidentIdentity @relation(fields: [identityId], references: [identityId], onDelete: Restrict)
+
+  @@index([identityId, occurredAt])
+  @@index([residentId, occurredAt])
+  @@index([action, occurredAt])
+  @@map("resident_identity_audit_events")
 }

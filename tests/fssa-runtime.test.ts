@@ -14,7 +14,7 @@ const config = loadConfig({
   DATABASE_URL:
     process.env.DATABASE_URL ??
     "postgresql://fssa_test:fssa_test_password@localhost:5433/fssa_auto_apply_test",
-  REDIS_URL: process.env.REDIS_URL ?? "redis://localhost:6380",
+  REDIS_URL: process.env.REDIS_URL ?? "redis://127.0.0.1:6379",
   OPERATOR_STATIC_TOKEN: "test-operator-token-123456",
   AGENCY_WEBHOOK_HMAC_SECRET: "test-agency-webhook-secret-123456",
   ACTION_AUDIT_HMAC_SECRET: "test-action-audit-hmac-secret-1234567890"

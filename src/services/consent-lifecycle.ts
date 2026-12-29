@@ -46,7 +46,7 @@ export interface ConsentRecordAdapter {
     revokedAt: string
   ): ConsentRecord;
 
-  expire(record: ConsentRecord): ConsentRecord;
+  expire(record: ConsentRecord, expiredAt?: string): ConsentRecord;
 }
 
 export type ConsentAuditAction =
@@ -371,7 +371,7 @@ export class ConsentLifecycleService {
 
         const updated = this.parse(
           expired
-            ? this.adapter.expire(record)
+            ? this.adapter.expire(record, now)
             : this.adapter.revoke(record, now)
         );
 
@@ -444,7 +444,7 @@ export class ConsentLifecycleService {
         }
 
         const updated = this.parse(
-          this.adapter.expire(record)
+          this.adapter.expire(record, now)
         );
 
         const after = this.inspect(updated);

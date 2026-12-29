@@ -9,6 +9,12 @@ import { z } from "zod";
 import type { AppConfig } from "./config.js";
 import { canonicalJson, sha256Prefixed, verifyHmacSignature } from "./crypto.js";
 import { FssaApplicationSchema } from "./schemas/fssaApplication.schema.js";
+import { ActionOrchestrator } from "./intelligence/action-engine/action-orchestrator.js";
+import { ActionEngineService } from "./intelligence/action-engine/service.js";
+import { createResidentAuthMiddleware } from "./middleware/auth.js";
+import { ResidentIdentityService } from "./services/resident-identity.js";
+import { PrismaResidentIdentityRepository } from "./services/prisma-resident-identity-repository.js";
+import { registerActionIntelligenceRoutes } from "./routes/action-intelligence.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -616,6 +622,58 @@ export async function buildApp({ prisma, config }: BuildAppOptions): Promise<Fas
     });
     return reply.code(200).send({ count: items.length, items });
   });
+
+
+  const jwtSigningSecret = config.JWT_SIGNING_SECRET;
+  const jwtIssuer = config.JWT_ISSUER;
+  const jwtAudience = config.JWT_AUDIENCE;
+
+  const hasAnyResidentJwtConfig = Boolean(
+    jwtSigningSecret || jwtIssuer || jwtAudience
+  );
+
+  if (hasAnyResidentJwtConfig) {
+    if (!jwtSigningSecret || !jwtIssuer || !jwtAudience) {
+      throw new Error(
+        "Resident JWT configuration is incomplete. Signing secret, issuer, and audience are all required."
+      );
+    }
+
+    const identityRepository = new PrismaResidentIdentityRepository(prisma);
+    const identityService = new ResidentIdentityService(identityRepository);
+
+    const residentAuth = createResidentAuthMiddleware(
+      {
+        JWT_SIGNING_SECRET: jwtSigningSecret,
+        JWT_ISSUER: jwtIssuer,
+        JWT_AUDIENCE: jwtAudience
+      },
+      identityService
+    );
+
+    const actionOrchestrator = new ActionOrchestrator({
+      audit: {
+        hmacSecret: config.ACTION_AUDIT_HMAC_SECRET,
+        maxRecordsPerAction: 100
+      },
+      rulesetVersion: config.ACTION_ENGINE_RULESET_VERSION
+    });
+
+    const actionEngine = new ActionEngineService(
+      prisma,
+      actionOrchestrator,
+      {
+        hmacSecret: config.ACTION_ENGINE_HMAC_SECRET,
+        rulesetVersion: config.ACTION_ENGINE_RULESET_VERSION
+      }
+    );
+
+    await registerActionIntelligenceRoutes(
+      app,
+      actionEngine,
+      residentAuth
+    );
+  }
 
   return app;
 }

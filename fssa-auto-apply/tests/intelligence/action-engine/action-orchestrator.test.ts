@@ -1,4 +1,3 @@
-```typescript
 import { describe, expect, it } from "vitest";
 
 import { ActionOrchestrator } from "../../../src/intelligence/action-engine/action-orchestrator";
@@ -177,4 +176,3 @@ describe("ActionOrchestrator", () => {
     expect(transitionResult.action?.status).toBe("DETECTED");
   });
 });
-```
