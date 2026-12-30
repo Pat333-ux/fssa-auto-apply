@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 
 import {
   ActionAuditRepository
@@ -320,5 +320,112 @@ describe("ActionAuditRepository multi-record chain verification", () => {
     expect(result.error).toBe(
       "Audit record integrity verification failed"
     );
+  });
+});
+
+
+function createSerializationConflict() {
+  return new Prisma.PrismaClientKnownRequestError(
+    "Transaction failed due to a write conflict or deadlock",
+    {
+      code: "P2034",
+      clientVersion: "6.12.0"
+    }
+  );
+}
+
+describe("ActionAuditRepository.append retry behavior", () => {
+  const persistedRecord = {
+    event,
+    sequence: 1,
+    previousHash: "GENESIS",
+    eventHash: "test-event-hash",
+    recordedAt: RECORDED_AT
+  };
+
+  it("retries a serialization conflict and succeeds", async () => {
+    const conflict = createSerializationConflict();
+
+    const transaction = vi.fn()
+      .mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce(persistedRecord);
+
+    const prisma = {
+      $transaction: transaction
+    } as unknown as PrismaClient;
+
+    const repository = new ActionAuditRepository(prisma, {
+      hmacSecret: SECRET,
+      maxRecordsPerAction: 100,
+      maxTransactionRetries: 3
+    });
+
+    const result = await repository.append(
+      event,
+      new Date(RECORDED_AT)
+    );
+
+    expect(result).toEqual(persistedRecord);
+    expect(transaction).toHaveBeenCalledTimes(2);
+
+    for (const call of transaction.mock.calls) {
+      expect(call[1]).toEqual({
+        isolationLevel:
+          Prisma.TransactionIsolationLevel.Serializable
+      });
+    }
+  });
+
+  it("does not retry a non-retryable database error", async () => {
+    const failure = new Error("Database unavailable");
+
+    const transaction = vi.fn()
+      .mockRejectedValue(failure);
+
+    const prisma = {
+      $transaction: transaction
+    } as unknown as PrismaClient;
+
+    const repository = new ActionAuditRepository(prisma, {
+      hmacSecret: SECRET,
+      maxRecordsPerAction: 100,
+      maxTransactionRetries: 3
+    });
+
+    await expect(
+      repository.append(event, new Date(RECORDED_AT))
+    ).rejects.toBe(failure);
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops after the configured number of retries", async () => {
+    const conflict = createSerializationConflict();
+
+    const transaction = vi.fn()
+      .mockRejectedValue(conflict);
+
+    const prisma = {
+      $transaction: transaction
+    } as unknown as PrismaClient;
+
+    const repository = new ActionAuditRepository(prisma, {
+      hmacSecret: SECRET,
+      maxRecordsPerAction: 100,
+      maxTransactionRetries: 2
+    });
+
+    await expect(
+      repository.append(event, new Date(RECORDED_AT))
+    ).rejects.toBe(conflict);
+
+    expect(transaction).toHaveBeenCalledTimes(3);
+
+    for (const call of transaction.mock.calls) {
+      expect(call[1]).toEqual({
+        isolationLevel:
+          Prisma.TransactionIsolationLevel.Serializable
+      });
+    }
   });
 });
