@@ -13,6 +13,42 @@ import { AuditIntegrityMonitor } from "./intelligence/action-engine/persistence/
 export const FSSA_SCANNER_QUEUE = "fssa-deadline-scanner";
 const SCAN_INTERVAL_MS = 5 * 60 * 1000;
 const AUDIT_VERIFY_INTERVAL_MS = 5 * 60 * 1000;
+
+const AUDIT_VERIFY_STALE_AFTER_MS =
+  AUDIT_VERIFY_INTERVAL_MS * 2;
+
+export function getAuditIntegrityHealth(
+  result: Awaited<ReturnType<AuditIntegrityMonitor["run"]>> | undefined,
+  now = Date.now()
+) {
+  if (!result) {
+    return {
+      status: "UNKNOWN" as const,
+      valid: false,
+      stale: true,
+      message: "Audit integrity verification has not run yet"
+    };
+  }
+
+  const checkedAtMs = Date.parse(result.checkedAt);
+  const ageMs = now - checkedAtMs;
+
+  const stale =
+    !Number.isFinite(checkedAtMs) ||
+    ageMs < 0 ||
+    ageMs > AUDIT_VERIFY_STALE_AFTER_MS;
+
+  return {
+    ...result,
+    status: stale ? "STALE" as const : result.status,
+    valid: !stale && result.valid,
+    stale,
+    ...(stale
+      ? { message: "Audit integrity verification is stale" }
+      : {})
+  };
+}
+
 const REMINDER_WINDOW_MS = 72 * 60 * 60 * 1000;
 
 function activeConsentWhere(now: Date) {
@@ -202,29 +238,13 @@ async function main() {
   }));
 
   health.get("/health/audit-integrity", async (_request, reply) => {
-    if (!latestAuditIntegrity) {
-      return reply.code(503).send({
-        status: "UNKNOWN",
-        message: "Audit integrity verification has not run yet"
-      });
+    const result = getAuditIntegrityHealth(latestAuditIntegrity);
+
+    if (result.status !== "HEALTHY") {
+      return reply.code(503).send(result);
     }
 
-    const result = latestAuditIntegrity;
-
-    return {
-      status: result.status,
-      valid: result.valid,
-      checkedAt: result.checkedAt,
-      durationMs: result.durationMs,
-      totalRecords: result.totalRecords,
-      verifiedRecords: result.verifiedRecords,
-      ...(result.failedSequence !== undefined
-        ? { failedSequence: result.failedSequence }
-        : {}),
-      ...(result.failureCategory !== undefined
-        ? { failureCategory: result.failureCategory }
-        : {})
-    };
+    return reply.code(200).send(result);
   });
 
   let worker: Worker | undefined;
