@@ -82,10 +82,10 @@ describe("ActionAuditEngine", () => {
       }),
     );
 
-    expect(audit.verifyChain("action-test-001")).toBe(true);
+    expect(audit.verify().valid).toBe(true);
   });
 
-  it("maintains separate verifiable histories for different actions", () => {
+  it("maintains a valid global integrity chain across different actions", () => {
     const audit = createAuditEngine();
 
     audit.record(createEvent());
@@ -97,8 +97,7 @@ describe("ActionAuditEngine", () => {
       }),
     );
 
-    expect(audit.verifyChain("action-test-001")).toBe(true);
-    expect(audit.verifyChain("action-test-002")).toBe(true);
+    expect(audit.verify().valid).toBe(true);
   });
 
   it("rejects duplicate event identifiers", () => {

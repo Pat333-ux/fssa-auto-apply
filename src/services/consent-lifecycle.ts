@@ -1,6 +1,6 @@
 // src/services/consent-lifecycle.ts
 
-import { ResidentConsent } from "../contracts/consent.js";
+import { ResidentConsentSchema } from "../contracts/consent.js";
 import type { z } from "zod";
 
 /**
@@ -19,7 +19,7 @@ import type { z } from "zod";
  * This service contains no database-specific implementation.
  */
 
-export type ConsentRecord = z.infer<typeof ResidentConsent>;
+export type ConsentRecord = z.infer<typeof ResidentConsentSchema>;
 
 export type ConsentLifecycleStatus =
   | "ACTIVE"
@@ -46,7 +46,7 @@ export interface ConsentRecordAdapter {
     revokedAt: string
   ): ConsentRecord;
 
-  expire(record: ConsentRecord): ConsentRecord;
+  expire(record: ConsentRecord, expiredAt?: string): ConsentRecord;
 }
 
 export type ConsentAuditAction =
@@ -162,7 +162,7 @@ export class ConsentLifecycleService {
     value: unknown
   ): ConsentRecord {
     const result =
-      ResidentConsent.safeParse(value);
+      ResidentConsentSchema.safeParse(value);
 
     if (!result.success) {
       throw new ConsentLifecycleError(
@@ -371,7 +371,7 @@ export class ConsentLifecycleService {
 
         const updated = this.parse(
           expired
-            ? this.adapter.expire(record)
+            ? this.adapter.expire(record, now)
             : this.adapter.revoke(record, now)
         );
 
@@ -444,7 +444,7 @@ export class ConsentLifecycleService {
         }
 
         const updated = this.parse(
-          this.adapter.expire(record)
+          this.adapter.expire(record, now)
         );
 
         const after = this.inspect(updated);

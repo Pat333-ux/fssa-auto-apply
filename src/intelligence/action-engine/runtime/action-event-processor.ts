@@ -1,7 +1,3 @@
-
-mkdir -p src/intelligence/action-engine/runtime
-
-cat > src/intelligence/action-engine/runtime/action-event-processor.ts <<'EOF'
 export interface ActionEventEnvelope {
   eventId: string;
   idempotencyKey: string;
@@ -20,8 +16,13 @@ export interface ActionEventClaim {
 }
 
 export type ActionEventClaimResult =
-  | { status: "CLAIMED"; claim: ActionEventClaim }
-  | { status: "DUPLICATE" };
+  | {
+      status: "CLAIMED";
+      claim: ActionEventClaim;
+    }
+  | {
+      status: "DUPLICATE";
+    };
 
 export interface ActionEventRepositoryPort {
   claim(event: ActionEventEnvelope): Promise<ActionEventClaimResult>;
@@ -34,10 +35,13 @@ export interface ActionEventRepositoryPort {
   scheduleRetry(
     claim: ActionEventClaim,
     error: string,
-    retryAt: string
+    retryAt: Date
   ): Promise<void>;
 
-  fail(claim: ActionEventClaim, error: string): Promise<void>;
+  fail(
+    claim: ActionEventClaim,
+    error: string
+  ): Promise<void>;
 }
 
 export interface ActionEventRuntimeResult {
@@ -46,7 +50,9 @@ export interface ActionEventRuntimeResult {
 }
 
 export interface ActionEventRuntimePort {
-  handle(event: ActionEventEnvelope): Promise<ActionEventRuntimeResult>;
+  handle(
+    event: ActionEventEnvelope
+  ): Promise<ActionEventRuntimeResult>;
 }
 
 export interface ActionEventProcessorOptions {
@@ -57,26 +63,13 @@ export interface ActionEventProcessorOptions {
   retryDelayMs?: number;
 }
 
-export type ActionEventProcessResult =
-  | {
-      status: "PROCESSED";
-      eventId: string;
-      actionIds: string[];
-    }
-  | {
-      status: "DUPLICATE";
-      eventId: string;
-      actionIds: string[];
-    }
-  | {
-      status: "RETRY_SCHEDULED";
-      eventId: string;
-      retryAt: string;
-    }
-  | {
-      status: "FAILED";
-      eventId: string;
-    };
+export interface ActionEventProcessResult {
+  status: "PROCESSED" | "DUPLICATE" | "RETRY_SCHEDULED" | "FAILED";
+  eventId: string;
+  actionIds: string[];
+  retryAt?: Date;
+  message?: string;
+}
 
 export class ActionEventProcessor {
   private readonly runtime: ActionEventRuntimePort;
@@ -96,14 +89,14 @@ export class ActionEventProcessor {
       !Number.isInteger(this.maxAttempts) ||
       this.maxAttempts < 1
     ) {
-      throw new Error("maxAttempts must be a positive integer.");
+      throw new Error("Invalid maximum attempt count.");
     }
 
     if (
       !Number.isFinite(this.retryDelayMs) ||
       this.retryDelayMs < 0
     ) {
-      throw new Error("retryDelayMs must be a non-negative number.");
+      throw new Error("Invalid retry delay.");
     }
   }
 
@@ -119,6 +112,7 @@ export class ActionEventProcessor {
         status: "DUPLICATE",
         eventId: event.eventId,
         actionIds: [],
+        message: "Event was already claimed or processed."
       };
     }
 
@@ -127,17 +121,14 @@ export class ActionEventProcessor {
     try {
       const result = await this.runtime.handle(event);
 
-      if (result.status !== "PROCESSED") {
-        throw new Error("Runtime returned an unsupported status.");
-      }
-
       if (
+        result.status !== "PROCESSED" ||
         !Array.isArray(result.actionIds) ||
         result.actionIds.some(
-          (id) => typeof id !== "string" || !id.trim()
+          (id) => typeof id !== "string" || id.length === 0
         )
       ) {
-        throw new Error("Runtime returned invalid action IDs.");
+        throw new Error("Invalid action runtime result.");
       }
 
       await this.repository.complete(claim, result);
@@ -146,12 +137,13 @@ export class ActionEventProcessor {
         status: "PROCESSED",
         eventId: event.eventId,
         actionIds: result.actionIds,
+        message: "Event processed successfully."
       };
     } catch (error) {
       const message =
         error instanceof Error
           ? error.message
-          : "Unknown event processing failure.";
+          : "Unknown event-processing error.";
 
       if (claim.attempt >= this.maxAttempts) {
         await this.repository.fail(claim, message);
@@ -159,13 +151,16 @@ export class ActionEventProcessor {
         return {
           status: "FAILED",
           eventId: event.eventId,
+          actionIds: [],
+          message
         };
       }
 
       const retryAt = new Date(
         this.clock() +
-          this.retryDelayMs * Math.pow(2, claim.attempt - 1)
-      ).toISOString();
+          this.retryDelayMs *
+            Math.pow(2, Math.max(0, claim.attempt - 1))
+      );
 
       await this.repository.scheduleRetry(
         claim,
@@ -176,7 +171,9 @@ export class ActionEventProcessor {
       return {
         status: "RETRY_SCHEDULED",
         eventId: event.eventId,
+        actionIds: [],
         retryAt,
+        message
       };
     }
   }
@@ -186,24 +183,27 @@ export class ActionEventProcessor {
       throw new Error("Invalid action event.");
     }
 
-    for (const field of [
-      "eventId",
-      "idempotencyKey",
-      "correlationId",
-      "eventType",
-      "eventVersion",
-      "occurredAt",
-    ] as const) {
-      if (
-        typeof event[field] !== "string" ||
-        !event[field].trim()
-      ) {
-        throw new Error(`Invalid event field: ${field}`);
-      }
+    if (
+      !event.eventId?.trim() ||
+      !event.idempotencyKey?.trim() ||
+      !event.correlationId?.trim() ||
+      !event.eventType?.trim()
+    ) {
+      throw new Error("Required event identifiers are missing.");
     }
 
-    if (!Number.isFinite(Date.parse(event.occurredAt))) {
-      throw new Error("Invalid event occurredAt timestamp.");
+    if (
+      typeof event.eventVersion !== "string" ||
+      !/^\d+\.\d+$/.test(event.eventVersion)
+    ) {
+      throw new Error("Invalid event version.");
+    }
+
+    if (
+      typeof event.occurredAt !== "string" ||
+      !Number.isFinite(Date.parse(event.occurredAt))
+    ) {
+      throw new Error("Invalid event timestamp.");
     }
 
     if (
@@ -215,4 +215,3 @@ export class ActionEventProcessor {
     }
   }
 }
-EOF

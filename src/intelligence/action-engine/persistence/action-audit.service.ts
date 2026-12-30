@@ -5,6 +5,7 @@ import {
 
 import {
   ActionAuditRepository,
+  type AuditVerificationReport,
   type PersistentAuditRecord
 } from "./action-audit.repository.js";
 
@@ -120,6 +121,16 @@ export class ActionAuditService {
     this.assertReadsEnabled();
 
     return this.repository.verifyChain();
+  }
+
+  /**
+   * Verify the persistent audit chain and return
+   * the complete structured integrity report.
+   */
+  async verifyIntegrityDetailed(): Promise<AuditVerificationReport> {
+    this.assertReadsEnabled();
+
+    return this.repository.verifyChainDetailed();
   }
 
   /**

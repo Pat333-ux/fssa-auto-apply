@@ -1,7 +1,7 @@
 
 import {
   ActionAuditEvent
-} from "./types";
+} from "./types.js";
 import {
   createHash,
   createHmac,

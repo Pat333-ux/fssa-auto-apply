@@ -1,3 +1,333 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider          = "postgresql"
+  url               = env("DATABASE_URL")
+  shadowDatabaseUrl = env("SHADOW_DATABASE_URL")
+}
+
+enum ProgramType {
+  SNAP
+  MEDICAID
+  TANF
+  CCDF
+  LIHEAP
+}
+
+enum CaseStatus {
+  INTAKE_DRAFT
+  CONSENT_PENDING
+  READY_FOR_SUBMISSION
+  SUBMITTED
+  APPROVED
+  DENIED
+  APPEAL_PENDING
+  SEALED
+}
+
+enum ConsentStatus {
+  GRANTED
+  REVOKED
+  EXPIRED
+}
+
+enum ObligationStatus {
+  PENDING
+  SATISFIED
+  WAIVED
+  OVERDUE
+}
+
+enum OutboxStatus {
+  PENDING
+  DELIVERED
+  DEAD_LETTER
+}
+
+enum ResidentBenefitProgram {
+  SNAP
+  MEDICAID
+  TANF
+  CCDF
+  LIHEAP
+  GENERAL_SERVICES
+}
+
+enum ResidentConsentPurpose {
+  APPLICATION_COORDINATION
+  DOCUMENT_COORDINATION
+  DEADLINE_MONITORING
+  REDETERMINATION_SUPPORT
+  APPEAL_COORDINATION
+  CASE_MANAGEMENT
+  RESIDENT_SUPPORT
+  AUTHORIZED_INTEGRATION
+}
+
+enum ResidentConsentPermission {
+  READ_APPLICATION_STATUS
+  READ_OBLIGATIONS
+  READ_DEADLINES
+  READ_DOCUMENT_METADATA
+  UPDATE_COORDINATION_RECORDS
+  CREATE_COORDINATION_RECORDS
+  RECEIVE_NOTIFICATIONS
+  SHARE_WITH_AUTHORIZED_SERVICE
+}
+
+enum ResidentConsentRecipient {
+  FSSA_AUTO_APPLY
+  UNIFIED_RESIDENT_SERVICES
+  PUBLIC_BENEFITS_MODERNIZATION
+  FAMILY_STABILITY_PREVENTION
+  PERFORMANCE_ACCOUNTABILITY
+  BEAST_INTEGRATION_GATEWAY
+}
+
+enum ResidentConsentStatus {
+  ACTIVE
+  REVOKED
+  EXPIRED
+}
+
+enum ResidentConsentAuditAction {
+  CONSENT_CREATED
+  CONSENT_REVOKED
+  CONSENT_EXPIRED
+}
+
+model ApplicationCase {
+  id                 String          @id @default(uuid())
+  caseRef            String          @unique
+  program            ProgramType
+  county             String          @default("VIGO")
+  status             CaseStatus      @default(INTAKE_DRAFT)
+  applicantPayload   Json
+  targetDivisions    String[]        @default([])
+  portalConfirmation String?
+  submittedAt        DateTime?
+  redeterminationDue DateTime?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+  consents           ConsentRecord[]
+  notices            AgencyNotice[]
+  obligations        Obligation[]
+
+  @@index([status, redeterminationDue])
+  @@index([program, county])
+}
+
+model ConsentRecord {
+  id              String        @id @default(uuid())
+  caseId          String
+  scope           String
+  status          ConsentStatus @default(GRANTED)
+  signatureDigest String
+  grantedAt       DateTime      @default(now())
+  revokedAt       DateTime?
+  expiresAt       DateTime?
+
+  applicationCase ApplicationCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@index([caseId, status])
+}
+
+// PHASE 8 — RESIDENT-OWNED CONSENT LIFECYCLE
+
+model ResidentConsent {
+  consentId       String                      @id @default(uuid()) @map("consent_id")
+  residentId      String                      @map("resident_id")
+  contractVersion String                      @map("contract_version")
+  purpose         ResidentConsentPurpose
+  programs        ResidentBenefitProgram[]
+  permissions     ResidentConsentPermission[]
+  recipient       ResidentConsentRecipient
+  status          ResidentConsentStatus       @default(ACTIVE)
+  issuedAt        DateTime                    @map("issued_at")
+  expiresAt       DateTime                    @map("expires_at")
+  createdAt       DateTime                    @default(now()) @map("created_at")
+  updatedAt       DateTime                    @updatedAt @map("updated_at")
+  revokedAt       DateTime?                   @map("revoked_at")
+
+  auditEvents ResidentConsentAuditEvent[]
+
+  @@index([residentId, status])
+  @@index([residentId, purpose, recipient, status])
+  @@index([expiresAt, status])
+  @@map("resident_consents")
+}
+
+model ResidentConsentAuditEvent {
+  id         String                     @id @default(uuid())
+  consentId  String                     @map("consent_id")
+  residentId String                     @map("resident_id")
+  action     ResidentConsentAuditAction
+  occurredAt DateTime                   @map("occurred_at")
+  actorId    String                     @map("actor_id")
+  reason     String?
+
+  consent ResidentConsent @relation(fields: [consentId], references: [consentId], onDelete: Restrict)
+
+  @@index([consentId, occurredAt])
+  @@index([residentId, occurredAt])
+  @@index([action, occurredAt])
+  @@map("resident_consent_audit_events")
+}
+
+model AgencyNotice {
+  id             String   @id @default(uuid())
+  caseId         String
+  noticeType     String
+  externalRef    String   @unique
+  summary        String
+  recordedBy     String
+  rawPayloadHash String
+  receivedAt     DateTime @default(now())
+
+  applicationCase ApplicationCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@index([caseId, receivedAt])
+}
+
+model Obligation {
+  id          String           @id @default(uuid())
+  caseId      String
+  title       String
+  description String
+  dueAt       DateTime
+  status      ObligationStatus @default(PENDING)
+  satisfiedAt DateTime?
+  waivedBy    String?
+  waiverNotes String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  applicationCase ApplicationCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@index([status, dueAt])
+  @@index([caseId])
+}
+
+model EventOutbox {
+  id              String       @id @default(uuid())
+  eventType       String
+  idempotencyKey  String       @unique
+  caseRef         String
+  program         ProgramType
+  targetDivisions String[]
+  consentActive   Boolean      @default(true)
+  urgency         String       @default("NORMAL")
+  payload         Json
+  payloadHash     String
+  status          OutboxStatus @default(PENDING)
+  attempts        Int          @default(0)
+  nextAttemptAt   DateTime     @default(now())
+  lastError       String?
+  deliveredAt     DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@index([status, nextAttemptAt])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  caseId     String?
+  caseRef    String?
+  action     String
+  actor      String
+  details    Json
+  occurredAt DateTime @default(now())
+
+  @@index([caseId, occurredAt])
+  @@index([caseRef])
+}
+
+model FssaApplication {
+  id                 String   @id @default(uuid())
+  applicantUuid      String
+  county             String   @default("Vigo")
+  programType        String
+  householdSize      Int
+  grossMonthlyIncome Float
+  status             String   @default("PENDING_SUBMISSION")
+  submissionPayload  Json
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+}
+
+// ============================================================
+// RESIDENT ACTION INTELLIGENCE 2.0 — PERSISTENCE MODELS
+// ============================================================
+
+model ResidentAction {
+  id                  String    @id @default(uuid())
+  actionId            String    @unique
+  schemaVersion       String
+  residentReference   String
+  caseRef             String?
+  category            String
+  priority            String
+  status              String
+  title               String
+  description         String
+  recommendedAction   String
+  source              Json
+  deadline            Json?
+  requiresHumanReview Boolean   @default(false)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  completedAt         DateTime?
+  dismissedAt         DateTime?
+
+  recommendations ActionRecommendation[]
+  transitions     ActionLifecycleTransition[]
+  auditEvents     ActionAuditEvent[]
+
+  @@index([residentReference, status])
+  @@index([caseRef])
+  @@index([priority, status])
+  @@index([category, createdAt])
+  @@index([createdAt])
+}
+
+model ActionRecommendation {
+  id                    String   @id @default(uuid())
+  recommendationId      String   @unique @default(uuid())
+  actionId              String
+  recommendation        String
+  rationale             String
+  rulesetVersion        String
+  requiresHumanApproval Boolean  @default(false)
+  contextSnapshot       Json?
+  createdAt             DateTime @default(now())
+
+  action ResidentAction @relation(fields: [actionId], references: [actionId], onDelete: Restrict)
+
+  @@index([actionId, createdAt])
+  @@index([rulesetVersion])
+}
+
+model ActionLifecycleTransition {
+  id           String   @id @default(uuid())
+  transitionId String   @unique @default(uuid())
+  actionId     String
+  fromStatus   String
+  toStatus     String
+  actorType    String
+  actorId      String
+  reason       String?
+  metadata     Json?
+  occurredAt   DateTime @default(now())
+
+  action ResidentAction @relation(fields: [actionId], references: [actionId], onDelete: Restrict)
+
+  @@index([actionId, occurredAt])
+  @@index([actorType, actorId])
+  @@index([toStatus, occurredAt])
+}
 
 model ActionAuditEvent {
   id             String   @id @default(uuid())
@@ -12,17 +342,228 @@ model ActionAuditEvent {
   occurredAt     DateTime
   reason         String?
   metadata       Json?
+  eventPayload   String?  @db.Text
   previousHash   String?
   hash           String   @unique
   createdAt      DateTime @default(now())
 
-  action ResidentAction @relation(
-    fields: [actionId],
-    references: [actionId],
-    onDelete: Restrict
-  )
+  action ResidentAction @relation(fields: [actionId], references: [actionId], onDelete: Restrict)
 
   @@index([actionId, sequence])
   @@index([eventType, occurredAt])
   @@index([actorType, actorId])
+}
+
+model ProcessedOutboxEvent {
+  id          String   @id
+  outboxId    String   @map("outbox_id")
+  keyDigest   String   @unique @map("key_digest")
+  kind        String
+  processedAt DateTime @default(now()) @map("processed_at")
+
+  @@index([outboxId])
+  @@map("processed_outbox_events")
+}
+
+// ACTION INTELLIGENCE — RUNTIME EVENT IDEMPOTENCY LEDGER
+
+model ActionProcessedEvent {
+  id                String   @id @default(uuid())
+  eventId           String   @unique @map("event_id")
+  idempotencyDigest String   @unique @map("idempotency_digest")
+  correlationId     String   @map("correlation_id")
+  sourceSystem      String   @map("source_system")
+  occurredAt        DateTime @map("occurred_at")
+  persistedAt       DateTime @default(now()) @map("persisted_at")
+
+  @@index([correlationId])
+  @@index([persistedAt])
+  @@map("action_processed_events")
+}
+
+// PHASE 9 — RESIDENT IDENTITY FOUNDATION
+
+enum ResidentIdentityStatus {
+  ACTIVE
+  DISABLED
+  REVOKED
+}
+
+model ResidentIdentity {
+  identityId String @id @default(uuid()) @map("identity_id")
+
+  residentId String @map("resident_id")
+
+  issuer  String
+  subject String
+
+  status ResidentIdentityStatus @default(ACTIVE)
+
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+  disabledAt DateTime? @map("disabled_at")
+  revokedAt  DateTime? @map("revoked_at")
+
+  auditEvents ResidentIdentityAuditEvent[]
+
+  @@unique([issuer, subject])
+  @@index([residentId, status])
+  @@index([status])
+  @@map("resident_identities")
+}
+
+enum ResidentIdentityAuditAction {
+  IDENTITY_CREATED
+  IDENTITY_DISABLED
+  IDENTITY_REVOKED
+}
+
+model ResidentIdentityAuditEvent {
+  id         String                      @id @default(uuid())
+  identityId String                      @map("identity_id")
+  residentId String                      @map("resident_id")
+  action     ResidentIdentityAuditAction
+  occurredAt DateTime                    @map("occurred_at")
+  actorId    String                      @map("actor_id")
+  reason     String?
+
+  identity ResidentIdentity @relation(fields: [identityId], references: [identityId], onDelete: Restrict)
+
+  @@index([identityId, occurredAt])
+  @@index([residentId, occurredAt])
+  @@index([action, occurredAt])
+  @@map("resident_identity_audit_events")
+}
+
+// PHASE 10 — DURABLE DEAD-LETTER PERSISTENCE
+
+enum DeadLetterStatus {
+  QUARANTINED
+  RETRY_SCHEDULED
+  RETRYING
+  RESOLVED
+  DISCARDED
+
+  @@map("dead_letter_status")
+}
+
+enum DeadLetterFailureCategory {
+  VALIDATION
+  AUTHORIZATION
+  DEPENDENCY_UNAVAILABLE
+  TIMEOUT
+  RATE_LIMIT
+  DATABASE
+  INTEGRATION
+  UNKNOWN
+
+  @@map("dead_letter_failure_category")
+}
+
+enum DeadLetterAuditEventType {
+  DEAD_LETTER_CREATED
+  DEAD_LETTER_RETRY_SCHEDULED
+  DEAD_LETTER_RETRY_STARTED
+  DEAD_LETTER_RESOLVED
+  DEAD_LETTER_DISCARDED
+
+  @@map("dead_letter_audit_event_type")
+}
+
+enum DeadLetterActorRole {
+  system
+  case_worker
+  agency_worker
+  agency_admin
+  oversight
+  platform_admin
+
+  @@map("dead_letter_actor_role")
+}
+
+enum DeadLetterRetryDeliveryStatus {
+  PENDING
+  PROCESSING
+  DELIVERED
+  FAILED
+
+  @@map("dead_letter_retry_delivery_status")
+}
+
+model DeadLetterRecord {
+  deadLetterId     String                    @id @map("dead_letter_id")
+  jobId            String                    @map("job_id")
+  queueName        String                    @map("queue_name")
+  jobType          String                    @map("job_type")
+  residentId       String?                   @map("resident_id")
+  payloadReference String                    @map("payload_reference")
+  status           DeadLetterStatus
+  failureCategory  DeadLetterFailureCategory @map("failure_category")
+  failureCode      String                    @map("failure_code")
+  failureMessage   String                    @map("failure_message") @db.Text
+  attemptCount     Int                       @map("attempt_count")
+  maximumAttempts  Int                       @map("maximum_attempts")
+  firstFailedAt    DateTime                  @map("first_failed_at")
+  lastFailedAt     DateTime                  @map("last_failed_at")
+  nextRetryAt      DateTime?                 @map("next_retry_at")
+  resolvedAt       DateTime?                 @map("resolved_at")
+  resolvedBy       String?                   @map("resolved_by")
+  resolutionNote   String?                   @map("resolution_note") @db.Text
+  version          Int
+
+  auditEvents     DeadLetterAuditEvent[]
+  retryDeliveries DeadLetterRetryOutbox[]
+
+  @@index([status, nextRetryAt])
+  @@index([queueName, status])
+  @@index([jobId])
+  @@index([residentId, status])
+  @@map("dead_letter_records")
+}
+
+model DeadLetterAuditEvent {
+  eventId      String                   @id @map("event_id")
+  deadLetterId String                   @map("dead_letter_id")
+  eventType    DeadLetterAuditEventType @map("event_type")
+  actorId      String                   @map("actor_id")
+  actorRole    DeadLetterActorRole      @map("actor_role")
+  occurredAt   DateTime                 @map("occurred_at")
+  details      Json
+  createdAt    DateTime                 @default(now()) @map("created_at")
+
+  deadLetter DeadLetterRecord @relation(fields: [deadLetterId], references: [deadLetterId], onDelete: Restrict)
+
+  @@index([deadLetterId, occurredAt])
+  @@index([eventType, occurredAt])
+  @@index([actorId, occurredAt])
+  @@map("dead_letter_audit_events")
+}
+
+model DeadLetterRetryOutbox {
+  id               String                        @id @default(uuid())
+  deadLetterId     String                        @map("dead_letter_id")
+  attemptCount     Int                           @map("attempt_count")
+  jobId            String                        @map("job_id")
+  queueName        String                        @map("queue_name")
+  jobType          String                        @map("job_type")
+  payloadReference String                        @map("payload_reference")
+  runAt            DateTime                      @map("run_at")
+  idempotencyKey   String                        @unique @map("idempotency_key")
+  status           DeadLetterRetryDeliveryStatus @default(PENDING)
+  claimToken       String?                       @map("claim_token")
+  claimedAt        DateTime?                     @map("claimed_at")
+  attempts         Int                           @default(0)
+  nextAttemptAt    DateTime                      @default(now()) @map("next_attempt_at")
+  lastError        String?                       @map("last_error") @db.Text
+  deliveredAt      DateTime?                     @map("delivered_at")
+  createdAt        DateTime                      @default(now()) @map("created_at")
+  updatedAt        DateTime                      @updatedAt @map("updated_at")
+
+  deadLetter DeadLetterRecord @relation(fields: [deadLetterId], references: [deadLetterId], onDelete: Restrict)
+
+  @@unique([deadLetterId, attemptCount])
+  @@index([status, nextAttemptAt])
+  @@index([status, claimedAt])
+  @@index([deadLetterId, createdAt])
+  @@map("dead_letter_retry_outbox")
 }

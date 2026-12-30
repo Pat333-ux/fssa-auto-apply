@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   ActionLifecycleManager
-} from "../../../../src/intelligence/action-engine/action-lifecycle";
+} from "../../../src/intelligence/action-engine/action-lifecycle";
 
 import type {
   ResidentAction
-} from "../../../../src/intelligence/action-engine/types";
+} from "../../../src/intelligence/action-engine/types";
 
 const manager = new ActionLifecycleManager();
 

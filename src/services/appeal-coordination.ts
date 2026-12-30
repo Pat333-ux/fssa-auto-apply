@@ -1,7 +1,8 @@
 
 import {
-  AppealRecordSchema,
-  AppealEvidenceReferenceSchema,
+  AppealRecord as AppealRecordSchema,
+  AppealEvidenceReference as AppealEvidenceReferenceSchema,
+  type AppealAction,
   type AppealRecord,
   type CreateAppealRequest,
   type UpdateAppealRequest,
@@ -17,15 +18,7 @@ import { z } from "zod";
 const AppealIdSchema = z.string().trim().min(1).max(128);
 const EvidenceIdSchema = z.string().trim().min(1).max(128);
 
-export interface AppealEvidenceReference {
-  evidenceId: string;
-  appealId: string;
-  residentId: string;
-  documentId: string;
-  description: string;
-  submittedBy: string;
-  submittedAt: string;
-}
+export type AppealEvidenceReference = z.infer<typeof AppealEvidenceReferenceSchema>;
 
 export interface AppealRepository {
   findById(appealId: string): Promise<AppealRecord | null>;
@@ -112,9 +105,15 @@ function addDays(value: Date, days: number): string {
 
 function assertAccess(
   actor: AppealActor,
-  action: Parameters<typeof evaluateAppealAccess>[1],
+  action: AppealAction,
+  appeal: AppealRecord,
 ): void {
-  if (!evaluateAppealAccess(actor, action)) {
+  const decision = evaluateAppealAccess({
+    actor,
+    action,
+    appeal,
+  });
+  if (!decision.allowed) {
     throw new AppealCoordinationError(
       "The actor is not authorized to perform this appeal operation.",
       "FORBIDDEN",
@@ -164,8 +163,6 @@ export class AppealCoordinationService {
     actor: AppealActor,
     request: CreateAppealRequest,
   ): Promise<AppealRecord> {
-    assertAccess(actor, "CREATE");
-
     const now = isoNow(this.clock);
     const appealId = AppealIdSchema.parse(this.ids.next());
 
@@ -174,15 +171,15 @@ export class AppealCoordinationService {
       residentId,
       program: request.program,
       appealType: request.appealType,
-      relatedCaseId: request.relatedCaseId,
-      relatedDecisionId: request.relatedDecisionId,
+      relatedCaseId: request.relatedCaseId ?? null,
+      relatedDecisionId: request.relatedDecisionId ?? null,
       agencyReference: null,
       status: "DRAFT",
       priority: "NORMAL",
       title: request.title,
       residentStatement: request.residentStatement,
       requestedOutcome: request.requestedOutcome,
-      submissionChannel: request.submissionChannel ?? "PORTAL",
+      submissionChannel: request.submissionChannel ?? "ONLINE",
       submittedAt: null,
       acknowledgedAt: null,
       responseDueAt: null,
@@ -197,17 +194,22 @@ export class AppealCoordinationService {
       version: 1,
     });
 
+    assertAccess(actor, "CREATE", record);
+
     await this.repository.transaction(async (repository) => {
       await repository.create(record);
 
       await this.audit.append({
         eventId: this.ids.next(),
         appealId,
+        residentId: record.residentId,
         eventType: "APPEAL_CREATED",
+        previousStatus: null,
+        newStatus: null,
         actorId: actor.actorId,
-        actorRole: actor.role,
+        actorType: actor.actorType,
         occurredAt: now,
-        details: {
+        metadata: {
           program: record.program,
           appealType: record.appealType,
         },
@@ -221,11 +223,10 @@ export class AppealCoordinationService {
     appealId: string,
     actor: AppealActor,
   ): Promise<AppealRecord> {
-    assertAccess(actor, "SUBMIT");
-
     return this.changeStatus(
       appealId,
       actor,
+      "SUBMIT",
       "SUBMITTED",
       "APPEAL_SUBMITTED",
       (record, now) => ({
@@ -243,11 +244,10 @@ export class AppealCoordinationService {
     appealId: string,
     actor: AppealActor,
   ): Promise<AppealRecord> {
-    assertAccess(actor, "UPDATE");
-
     return this.changeStatus(
       appealId,
       actor,
+      "UPDATE",
       "ACKNOWLEDGED",
       "APPEAL_ACKNOWLEDGED",
       (record, now) => ({
@@ -261,13 +261,13 @@ export class AppealCoordinationService {
     actor: AppealActor,
     request: UpdateAppealRequest,
   ): Promise<AppealRecord> {
-    assertAccess(actor, "UPDATE");
-
     return this.repository.transaction(async (repository) => {
       const current = await this.requireAppeal(
         repository,
         request.appealId,
       );
+
+      assertAccess(actor, "UPDATE", current);
 
       if (current.version !== request.expectedVersion) {
         throw new AppealCoordinationError(
@@ -327,11 +327,14 @@ export class AppealCoordinationService {
       await this.audit.append({
         eventId: this.ids.next(),
         appealId: current.appealId,
+        residentId: current.residentId,
+        previousStatus: current.status,
+        newStatus: request.status,
         eventType: this.eventForStatus(request.status),
         actorId: actor.actorId,
-        actorRole: actor.role,
+        actorType: actor.actorType,
         occurredAt: now,
-        details: {
+        metadata: {
           previousStatus: current.status,
           newStatus: updated.status,
           version: updated.version,
@@ -349,26 +352,18 @@ export class AppealCoordinationService {
     documentId: string,
     description: string,
   ): Promise<AppealEvidenceReference> {
-    assertAccess(actor, "ADD_EVIDENCE");
-
     const parsedAppealId = AppealIdSchema.parse(appealId);
     const parsedEvidenceId = EvidenceIdSchema.parse(this.ids.next());
 
-    const evidence = AppealEvidenceReferenceSchema.parse({
-      evidenceId: parsedEvidenceId,
-      appealId: parsedAppealId,
-      residentId,
-      documentId,
-      description,
-      submittedBy: actor.actorId,
-      submittedAt: isoNow(this.clock),
-    });
+    let evidence!: AppealEvidenceReference;
 
     await this.repository.transaction(async (repository) => {
       const appeal = await this.requireAppeal(
         repository,
         parsedAppealId,
       );
+
+      assertAccess(actor, "ADD_EVIDENCE", appeal);
 
       if (appeal.residentId !== residentId) {
         throw new AppealCoordinationError(
@@ -387,18 +382,33 @@ export class AppealCoordinationService {
         );
       }
 
+      evidence = AppealEvidenceReferenceSchema.parse({
+        evidenceId: parsedEvidenceId,
+        appealId: parsedAppealId,
+        evidenceType: "OTHER",
+        storageReference: documentId,
+        description: description || null,
+        submittedBy: actor.actorId,
+        submittedAt: isoNow(this.clock),
+        verified: false,
+        verifiedBy: null,
+        verifiedAt: null,
+      });
+
       await repository.addEvidence(evidence);
 
       await this.audit.append({
         eventId: this.ids.next(),
         appealId: parsedAppealId,
+        residentId: appeal.residentId,
         eventType: "APPEAL_EVIDENCE_ADDED",
+        previousStatus: null,
+        newStatus: null,
         actorId: actor.actorId,
-        actorRole: actor.role,
+        actorType: actor.actorType,
         occurredAt: evidence.submittedAt,
-        details: {
+        metadata: {
           evidenceId: evidence.evidenceId,
-          documentId: evidence.documentId,
         },
       });
     });
@@ -410,12 +420,13 @@ export class AppealCoordinationService {
     appealId: string,
     actor: AppealActor,
   ): Promise<AppealRecord> {
-    assertAccess(actor, "VIEW");
-
-    return this.requireAppeal(
+    const appeal = await this.requireAppeal(
       this.repository,
       AppealIdSchema.parse(appealId),
     );
+
+    assertAccess(actor, "VIEW", appeal);
+    return appeal;
   }
 
   async listResidentAppeals(
@@ -423,8 +434,6 @@ export class AppealCoordinationService {
     actor: AppealActor,
     options: { limit?: number; offset?: number } = {},
   ): Promise<AppealRecord[]> {
-    assertAccess(actor, "VIEW");
-
     const limit = options.limit ?? 50;
     const offset = options.offset ?? 0;
 
@@ -441,23 +450,57 @@ export class AppealCoordinationService {
       );
     }
 
-    return this.repository.findByResident(residentId, {
+    const appeals = await this.repository.findByResident(residentId, {
       limit,
       offset,
     });
+
+    if (appeals.length === 0) {
+      const residentOwnsRequestedScope =
+        actor.actorType === "RESIDENT" &&
+        actor.residentId === residentId;
+
+      const staffCanView =
+        actor.actorType === "CASE_WORKER" ||
+        actor.actorType === "AGENCY_WORKER" ||
+        actor.actorType === "OVERSIGHT" ||
+        actor.actorType === "HEARING_OFFICER";
+
+      if (!residentOwnsRequestedScope && !staffCanView) {
+        throw new AppealCoordinationError(
+          "The actor is not authorized to view this resident's appeals.",
+          "FORBIDDEN",
+        );
+      }
+
+      return appeals;
+    }
+
+    for (const appeal of appeals) {
+      if (appeal.residentId !== residentId) {
+        throw new AppealCoordinationError(
+          "The repository returned an appeal outside the requested resident scope.",
+          "FORBIDDEN",
+        );
+      }
+
+      assertAccess(actor, "VIEW", appeal);
+    }
+
+    return appeals;
   }
 
   async escalateOverdueAppeal(
     appealId: string,
     actor: AppealActor,
   ): Promise<AppealRecord> {
-    assertAccess(actor, "ESCALATE");
-
     return this.repository.transaction(async (repository) => {
       const current = await this.requireAppeal(
         repository,
         AppealIdSchema.parse(appealId),
       );
+
+      assertAccess(actor, "ESCALATE", current);
 
       if (!isAppealResponseOverdue(current, this.clock.now())) {
         throw new AppealCoordinationError(
@@ -490,11 +533,14 @@ export class AppealCoordinationService {
       await this.audit.append({
         eventId: this.ids.next(),
         appealId: current.appealId,
+        residentId: current.residentId,
         eventType: "APPEAL_ESCALATED",
+        previousStatus: null,
+        newStatus: null,
         actorId: actor.actorId,
-        actorRole: actor.role,
+        actorType: actor.actorType,
         occurredAt: now,
-        details: {
+        metadata: {
           reason: "RESPONSE_DEADLINE_OVERDUE",
           previousPriority: current.priority,
           newPriority: updated.priority,
@@ -509,12 +555,12 @@ export class AppealCoordinationService {
     appealId: string,
     actor: AppealActor,
   ): Promise<AppealEvidenceReference[]> {
-    assertAccess(actor, "VIEW");
-
     const appeal = await this.requireAppeal(
       this.repository,
       AppealIdSchema.parse(appealId),
     );
+
+    assertAccess(actor, "VIEW", appeal);
 
     return this.repository.findEvidence(appeal.appealId);
   }
@@ -522,6 +568,7 @@ export class AppealCoordinationService {
   private async changeStatus(
     appealId: string,
     actor: AppealActor,
+    action: AppealAction,
     nextStatus: AppealRecord["status"],
     eventType: AppealEvent["eventType"],
     enrich: (
@@ -535,6 +582,7 @@ export class AppealCoordinationService {
         AppealIdSchema.parse(appealId),
       );
 
+      assertAccess(actor, action, current);
       assertTransition(current.status, nextStatus);
 
       const now = isoNow(this.clock);
@@ -561,12 +609,15 @@ export class AppealCoordinationService {
 
       await this.audit.append({
         eventId: this.ids.next(),
+        previousStatus: current.status,
+        newStatus: updated.status,
         appealId: current.appealId,
+        residentId: current.residentId,
         eventType,
         actorId: actor.actorId,
-        actorRole: actor.role,
+        actorType: actor.actorType,
         occurredAt: now,
-        details: {
+        metadata: {
           previousStatus: current.status,
           newStatus: updated.status,
           version: updated.version,

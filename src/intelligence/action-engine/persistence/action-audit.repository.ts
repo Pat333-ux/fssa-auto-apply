@@ -28,6 +28,39 @@ export interface ActionAuditRepositoryConfig {
   maxTransactionRetries?: number;
 }
 
+export type AuditVerificationFailureCategory =
+  | "SEQUENCE_OR_LINKAGE"
+  | "MISSING_EVENT_PAYLOAD"
+  | "INVALID_EVENT_PAYLOAD_JSON"
+  | "INVALID_EVENT_PAYLOAD_STRUCTURE"
+  | "DATABASE_COLUMN_MISMATCH"
+  | "HMAC_INTEGRITY_FAILURE"
+  | "DATABASE_READ_FAILURE"
+  | "UNKNOWN";
+
+export interface AuditVerificationReport {
+  valid: boolean;
+  totalRecords: number;
+  verifiedRecords: number;
+  failedSequence?: number;
+  failureCategory?: AuditVerificationFailureCategory;
+  error?: string;
+  verifiedAt: string;
+}
+
+type AuditVerificationResult =
+  | {
+      valid: true;
+      verifiedRecords: number;
+    }
+  | {
+      valid: false;
+      verifiedRecords: number;
+      failedSequence: number;
+      failureCategory: AuditVerificationFailureCategory;
+      error: string;
+    };
+
 export class ActionAuditRepository {
   private readonly prisma: PrismaClient;
   private readonly config: ActionAuditRepositoryConfig;
@@ -58,7 +91,7 @@ export class ActionAuditRepository {
     this.config = {
       ...config,
       maxTransactionRetries:
-        config.maxTransactionRetries ?? 3
+        config.maxTransactionRetries ?? 8
     };
   }
 
@@ -148,6 +181,7 @@ export class ActionAuditRepository {
       recordedAt: record.createdAt.toISOString()
     };
   }
+
 
   private validateEvent(
     event: ActionAuditEvent,
@@ -310,6 +344,14 @@ export class ActionAuditRepository {
         if (!retryable || attempt === maxRetries) {
           throw error;
         }
+
+        await new Promise((resolve) =>
+          setTimeout(
+            resolve,
+            Math.min(50 * 2 ** attempt, 1000) +
+              Math.floor(Math.random() * 100)
+          )
+        );
       }
     }
 
@@ -360,6 +402,52 @@ export class ActionAuditRepository {
       : undefined;
   }
 
+  /**
+   * Generate a structured integrity report without changing
+   * the existing verifyChain() response contract.
+   */
+  async verifyChainDetailed(): Promise<AuditVerificationReport> {
+    const verifiedAt = new Date().toISOString();
+
+    let records: Awaited<ReturnType<PrismaClient["actionAuditEvent"]["findMany"]>>;
+
+    try {
+      records = await this.prisma.actionAuditEvent.findMany({
+        orderBy: { sequence: "asc" }
+      });
+    } catch {
+      return {
+        valid: false,
+        totalRecords: 0,
+        verifiedRecords: 0,
+        failureCategory: "DATABASE_READ_FAILURE",
+        error: "Unable to retrieve audit records for integrity verification",
+        verifiedAt
+      };
+    }
+
+    const result = await this.verifyRecords(records);
+
+    if (result.valid) {
+      return {
+        valid: true,
+        totalRecords: records.length,
+        verifiedRecords: result.verifiedRecords,
+        verifiedAt
+      };
+    }
+
+    return {
+      valid: false,
+      totalRecords: records.length,
+      verifiedRecords: result.verifiedRecords,
+      failedSequence: result.failedSequence,
+      failureCategory: result.failureCategory,
+      error: result.error,
+      verifiedAt
+    };
+  }
+
   async verifyChain(): Promise<{
     valid: boolean;
     verifiedRecords: number;
@@ -370,6 +458,155 @@ export class ActionAuditRepository {
       await this.prisma.actionAuditEvent.findMany({
         orderBy: { sequence: "asc" }
       });
+
+    const result = await this.verifyRecords(records);
+
+    if (result.valid) {
+      return {
+        valid: true,
+        verifiedRecords: result.verifiedRecords
+      };
+    }
+
+    return {
+      valid: false,
+      verifiedRecords: result.verifiedRecords,
+      failedSequence: result.failedSequence,
+      error: result.error
+    };
+  }
+
+  private isValidEventPayload(
+    value: unknown
+  ): value is ActionAuditEvent {
+    if (
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value)
+    ) {
+      return false;
+    }
+
+    const event = value as Record<string, unknown>;
+
+    const eventTypes = [
+      "ACTION_DETECTED",
+      "PRIORITY_ASSESSED",
+      "RECOMMENDATION_CREATED",
+      "HUMAN_REVIEW_REQUESTED",
+      "ACTION_APPROVED",
+      "ACTION_STARTED",
+      "ACTION_COMPLETED",
+      "ACTION_DISMISSED",
+      "ACTION_EXPIRED"
+    ];
+
+    const statuses = [
+      "DETECTED",
+      "PENDING_REVIEW",
+      "RECOMMENDED",
+      "APPROVED",
+      "IN_PROGRESS",
+      "COMPLETED",
+      "DISMISSED",
+      "EXPIRED"
+    ];
+
+    const actorTypes = [
+      "SYSTEM",
+      "OPERATOR",
+      "RESIDENT"
+    ];
+
+    const isNonEmptyString = (item: unknown): boolean =>
+      typeof item === "string" && item.trim().length > 0;
+
+    if (
+      !isNonEmptyString(event.eventId) ||
+      !isNonEmptyString(event.actionId) ||
+      !eventTypes.includes(event.eventType as string) ||
+      !actorTypes.includes(event.actorType as string) ||
+      typeof event.occurredAt !== "string" ||
+      !Number.isFinite(Date.parse(event.occurredAt))
+    ) {
+      return false;
+    }
+
+    if (
+      event.previousStatus !== undefined &&
+      !statuses.includes(event.previousStatus as string)
+    ) {
+      return false;
+    }
+
+    if (
+      event.newStatus !== undefined &&
+      !statuses.includes(event.newStatus as string)
+    ) {
+      return false;
+    }
+
+    if (
+      event.actorReference !== undefined &&
+      !isNonEmptyString(event.actorReference)
+    ) {
+      return false;
+    }
+
+    if (
+      event.reason !== undefined &&
+      !isNonEmptyString(event.reason)
+    ) {
+      return false;
+    }
+
+    if (event.metadata !== undefined) {
+      if (
+        !event.metadata ||
+        typeof event.metadata !== "object" ||
+        Array.isArray(event.metadata)
+      ) {
+        return false;
+      }
+
+      const metadata = event.metadata as Record<string, unknown>;
+
+      if (
+        Object.values(metadata).some((item) =>
+          item !== null &&
+          typeof item !== "string" &&
+          typeof item !== "boolean" &&
+          !(typeof item === "number" && Number.isFinite(item))
+        )
+      ) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  private async verifyRecords(
+    records: Awaited<
+      ReturnType<PrismaClient["actionAuditEvent"]["findMany"]>
+    >
+  ): Promise<AuditVerificationResult> {
+    const stableJson = (value: unknown): string => {
+      if (Array.isArray(value)) {
+        return `[${value.map(stableJson).join(",")}]`;
+      }
+
+      if (value !== null && typeof value === "object") {
+        const object = value as Record<string, unknown>;
+        const keys = Object.keys(object).sort();
+
+        return `{${keys.map((key) =>
+          `${JSON.stringify(key)}:${stableJson(object[key])}`
+        ).join(",")}}`;
+      }
+
+      return JSON.stringify(value) ?? "undefined";
+    };
 
     let previousHash = "GENESIS";
 
@@ -388,6 +625,7 @@ export class ActionAuditRepository {
           valid: false,
           verifiedRecords: index,
           failedSequence: record.sequence,
+          failureCategory: "SEQUENCE_OR_LINKAGE",
           error: "Audit sequence or hash linkage mismatch"
         };
       }
@@ -397,12 +635,83 @@ export class ActionAuditRepository {
           valid: false,
           verifiedRecords: index,
           failedSequence: record.sequence,
+          failureCategory: "MISSING_EVENT_PAYLOAD",
           error:
             "Legacy audit record has no preserved event payload; integrity cannot be verified"
         };
       }
 
-      const event = this.mapRecord(record).event;
+      let event: ActionAuditEvent;
+
+      try {
+        event = JSON.parse(
+          record.eventPayload
+        ) as ActionAuditEvent;
+      } catch {
+        return {
+          valid: false,
+          verifiedRecords: index,
+          failedSequence: record.sequence,
+          failureCategory: "INVALID_EVENT_PAYLOAD_JSON",
+          error: "Audit event payload is not valid JSON"
+        };
+      }
+
+      if (!this.isValidEventPayload(event)) {
+        return {
+          valid: false,
+          verifiedRecords: index,
+          failedSequence: record.sequence,
+          failureCategory: "INVALID_EVENT_PAYLOAD_STRUCTURE",
+          error: "Audit event payload has an invalid structure"
+        };
+      }
+
+      let occurredAtMatches = false;
+
+      try {
+        occurredAtMatches =
+          Number.isFinite(Date.parse(event.occurredAt)) &&
+          new Date(event.occurredAt).getTime() ===
+            record.occurredAt.getTime();
+      } catch {
+        occurredAtMatches = false;
+      }
+
+      const columnChecks = {
+        eventId: event.eventId === record.eventId,
+        actionId: event.actionId === record.actionId,
+        eventType: event.eventType === record.eventType,
+        actorType: event.actorType === record.actorType,
+        actorId:
+          (event.actorReference ?? null) === record.actorId,
+        previousStatus:
+          (event.previousStatus ?? null) === record.previousStatus,
+        newStatus:
+          (event.newStatus ?? null) === record.newStatus,
+        occurredAt: occurredAtMatches,
+        reason: (event.reason ?? null) === record.reason,
+        metadata:
+          stableJson(event.metadata ?? null) ===
+          stableJson(record.metadata)
+      };
+
+      const mismatchedColumns = Object.entries(columnChecks)
+        .filter(([, matches]) => !matches)
+        .map(([column]) => column);
+
+      if (mismatchedColumns.length > 0) {
+        return {
+          valid: false,
+          verifiedRecords: index,
+          failedSequence: record.sequence,
+          failureCategory: "DATABASE_COLUMN_MISMATCH",
+          error:
+            `Audit database columns do not match the preserved event payload: ${
+              mismatchedColumns.join(", ")
+            }`
+        };
+      }
 
       const expectedHash = this.createHash(
         event,
@@ -423,12 +732,14 @@ export class ActionAuditRepository {
 
       if (
         expected.length !== actual.length ||
+        expected.length === 0 ||
         !timingSafeEqual(expected, actual)
       ) {
         return {
           valid: false,
           verifiedRecords: index,
           failedSequence: record.sequence,
+          failureCategory: "HMAC_INTEGRITY_FAILURE",
           error:
             "Audit record integrity verification failed"
         };

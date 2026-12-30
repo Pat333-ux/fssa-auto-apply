@@ -88,6 +88,7 @@ export class ActionOrchestrator {
         this.recommendationEngine.generate(
           action,
           assessment,
+          { residentReference: action.residentReference },
           now
         );
 
@@ -96,10 +97,10 @@ export class ActionOrchestrator {
           action,
           {
             actionId: action.actionId,
-            targetStatus: recommendation.recommendedStatus,
+            targetStatus: action.status,
             actorType: "SYSTEM",
             actorReference: "ACTION_ORCHESTRATOR",
-            reason: recommendation.reason
+            reason: recommendation.rationale
           },
           now
         );

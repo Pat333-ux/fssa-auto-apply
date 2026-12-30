@@ -4,7 +4,7 @@ import {
   ActionPriority,
   PriorityAssessment,
   ResidentAction
-} from "./types";
+} from "./types.js";
 
 export interface PriorityEngineConfig {
   criticalDeadlineHours: number;

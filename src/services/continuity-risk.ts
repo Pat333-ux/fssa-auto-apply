@@ -198,7 +198,7 @@ function overallSeverity(
       SEVERITY_WEIGHT[highest]
       ? finding.severity
       : highest;
-  }, "LOW");
+  }, "LOW" as z.infer<typeof ContinuitySeveritySchema>);
 }
 
 export class ContinuityRiskService {

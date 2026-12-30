@@ -206,11 +206,7 @@ export class ResidentRightsService {
 
   private authorize(
     actor: RightsActor,
-    action: Parameters<
-      typeof evaluateResidentRightAccess
-    >[0] extends { action: infer A }
-      ? A
-      : never,
+    action: "SUBMIT" | "VIEW" | "UPDATE" | "CLOSE" | "ACKNOWLEDGE" | "RESOLVE" | "ASSIGN" | "ESCALATE",
     request: RightsRequest
   ): void {
     const decision = evaluateResidentRightAccess({

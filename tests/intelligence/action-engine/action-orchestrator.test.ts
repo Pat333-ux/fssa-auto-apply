@@ -1,12 +1,6 @@
-
 import { describe, expect, it } from "vitest";
-
 import { ActionOrchestrator } from "../../../src/intelligence/action-engine/action-orchestrator";
-import type {
-  ActionCategory,
-  IntelligenceSourceType,
-  ResidentAction,
-} from "../../../src/intelligence/action-engine/types";
+import type { ResidentAction } from "../../../src/intelligence/action-engine/types";
 
 const HMAC_SECRET = "test-only-secret-for-action-audit-32";
 
@@ -17,22 +11,27 @@ function createAction(
   const dueAt = new Date(now.getTime() + 12 * 60 * 60 * 1000);
 
   return {
-    id: "action-test-001",
-    residentId: "resident-test-001",
+    actionId: "action-test-001",
+    schemaVersion: "1.0.0",
+    residentReference: "resident-test-001",
     title: "Submit requested documentation",
     description: "Provide the documents requested for the benefits application.",
-    category: "DOCUMENTATION" as ActionCategory,
+    recommendedAction: "Review the agency notice and submit the requested documents.",
+    category: "DOCUMENTATION",
     status: "DETECTED",
     priority: "NORMAL",
     source: {
-      sourceType: "AGENCY_NOTICE" as IntelligenceSourceType,
       sourceId: "notice-test-001",
-      description: "Test agency notice",
+      sourceType: "AGENCY_NOTICE",
+      sourceReference: "test-agency-notice-001",
+      receivedAt: now.toISOString(),
     },
     deadline: {
       dueAt: dueAt.toISOString(),
-      confirmed: true,
+      detectedAt: now.toISOString(),
       timezone: "America/Indiana/Indianapolis",
+      isConfirmed: true,
+      confirmationSource: "TEST_FIXTURE",
     },
     requiresHumanReview: false,
     createdAt: now.toISOString(),
@@ -56,7 +55,7 @@ describe("ActionOrchestrator", () => {
     const orchestrator = createOrchestrator();
     const action = createAction();
 
-    const result = orchestrator.process(action);
+    const result = orchestrator.process({ action });
 
     expect(result.success).toBe(true);
     expect(result.action).toBeDefined();
@@ -64,33 +63,32 @@ describe("ActionOrchestrator", () => {
     expect(result.errors).toHaveLength(0);
   });
 
-  it("records audit events for a successfully processed action", () => {
+  it("does not create lifecycle audit events without a status transition", () => {
     const orchestrator = createOrchestrator();
     const action = createAction();
 
-    const result = orchestrator.process(action);
+    const result = orchestrator.process({ action });
 
     expect(result.success).toBe(true);
-
-    const auditRecords = orchestrator.getAuditEngine().getByAction(action.id);
-
-    expect(auditRecords.length).toBeGreaterThanOrEqual(3);
-    expect(
-      auditRecords.some((record) => record.event.eventType === "ACTION_DETECTED"),
-    ).toBe(true);
+    expect(result.recommendation).toBeDefined();
+    expect(result.auditEvents).toHaveLength(0);
+    expect(orchestrator.getAuditHistory(action.actionId)).toHaveLength(0);
   });
 
   it("assigns critical priority to a confirmed deadline within 24 hours", () => {
-    const orchestrator = createOrchestrator();
+    const now = new Date();
     const action = createAction({
       deadline: {
-        dueAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-        confirmed: true,
+        dueAt: new Date(now.getTime() + 60 * 60 * 1000).toISOString(),
+        detectedAt: now.toISOString(),
         timezone: "America/Indiana/Indianapolis",
+        isConfirmed: true,
+        confirmationSource: "TEST_FIXTURE",
       },
     });
 
-    const result = orchestrator.process(action);
+    const orchestrator = createOrchestrator();
+    const result = orchestrator.process({ action }, now);
 
     expect(result.success).toBe(true);
     expect(result.action?.priority).toBe("CRITICAL");
@@ -100,75 +98,66 @@ describe("ActionOrchestrator", () => {
   it("does not record audit events when validation fails", () => {
     const orchestrator = createOrchestrator();
     const action = createAction({
-      id: "",
+      actionId: "",
       title: "",
     });
 
-    const result = orchestrator.process(action);
+    const result = orchestrator.process({ action });
 
     expect(result.success).toBe(false);
     expect(result.errors.length).toBeGreaterThan(0);
-    expect(
-      orchestrator.getAuditEngine().getAll(),
-    ).toHaveLength(0);
+    expect(orchestrator.getAuditHistory("")).toHaveLength(0);
   });
 
   it("maintains a verifiable audit chain after processing", () => {
     const orchestrator = createOrchestrator();
     const action = createAction();
 
-    const result = orchestrator.process(action);
+    const result = orchestrator.process({ action });
 
     expect(result.success).toBe(true);
-    expect(
-      orchestrator.getAuditEngine().verifyChain(action.id),
-    ).toBe(true);
+    expect(orchestrator.verifyAuditChain().valid).toBe(true);
   });
 
   it("allows a valid transition to pending review and records it", () => {
     const orchestrator = createOrchestrator();
-    const action = createAction({
-      deadline: {
-        dueAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-        confirmed: true,
-        timezone: "America/Indiana/Indianapolis",
-      },
-    });
-
-    const processed = orchestrator.process(action);
+    const action = createAction();
+    const processed = orchestrator.process({ action });
 
     expect(processed.success).toBe(true);
+    expect(processed.action).toBeDefined();
 
-    const transitionResult = orchestrator.transition({
-      action: processed.action!,
-      toStatus: "PENDING_REVIEW",
-      actorId: "operator-test-001",
-      actorType: "OPERATOR",
-      reason: "Escalated for human review",
-    });
+    const transitionResult = orchestrator.transition(
+      processed.action!,
+      "PENDING_REVIEW",
+      "OPERATOR",
+      "operator-test-001",
+      "Escalated for human review",
+    );
 
     expect(transitionResult.success).toBe(true);
     expect(transitionResult.action?.status).toBe("PENDING_REVIEW");
 
-    const records = orchestrator.getAuditEngine().getByAction(action.id);
-    expect(records.length).toBeGreaterThanOrEqual(4);
+    const records = orchestrator.getAuditHistory(action.actionId);
+    expect(records).toHaveLength(1);
+    expect(records[0].event.eventType).toBeDefined();
   });
 
   it("rejects an invalid status transition without changing the action", () => {
     const orchestrator = createOrchestrator();
     const action = createAction();
-
-    const processed = orchestrator.process(action);
+    const processed = orchestrator.process({ action });
 
     expect(processed.success).toBe(true);
+    expect(processed.action).toBeDefined();
 
-    const transitionResult = orchestrator.transition({
-      action: processed.action!,
-      toStatus: "COMPLETED",
-      actorId: "operator-test-001",
-      actorType: "OPERATOR",
-      reason: "Attempt invalid direct completion",
-    });
+    const transitionResult = orchestrator.transition(
+      processed.action!,
+      "COMPLETED",
+      "OPERATOR",
+      "operator-test-001",
+      "Attempt invalid direct completion",
+    );
 
     expect(transitionResult.success).toBe(false);
     expect(transitionResult.action?.status).toBe("DETECTED");

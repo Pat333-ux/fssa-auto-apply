@@ -3,7 +3,7 @@ import type {
   ActionCategory,
   ActionPriority,
   ActionStatus,
-  ResidentAction,
+  ResidentAction
 } from "./types.js";
 
 export interface ValidationResult {

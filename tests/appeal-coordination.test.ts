@@ -1,4 +1,3 @@
-
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -12,141 +11,213 @@ import type {
 } from "../src/services/appeal-coordination.js";
 
 import type {
+  AppealActor,
   AppealRecord,
+  CreateAppealRequest,
 } from "../src/contracts/appeal.js";
+
+const residentId = "11111111-1111-4111-8111-111111111111";
+const otherResidentId = "22222222-2222-4222-8222-222222222222";
+const workerId = "33333333-3333-4333-8333-333333333333";
+const appealId = "44444444-4444-4444-8444-444444444444";
+
+const fixedNow = "2026-12-24T12:00:00.000Z";
 
 function createAppealRecord(
   overrides: Partial<AppealRecord> = {},
 ): AppealRecord {
   return {
-    appealId: "appeal-001",
-    residentId: "resident-001",
-    caseId: "case-001",
-    status: "submitted",
-    reason: "Request for administrative review",
-    createdAt: "2026-12-24T12:00:00.000Z",
-    updatedAt: "2026-12-24T12:00:00.000Z",
+    appealId,
+    residentId,
+    program: "SNAP",
+    appealType: "BENEFIT_DENIAL",
+    relatedCaseId: null,
+    relatedDecisionId: null,
+    agencyReference: null,
+    status: "SUBMITTED",
+    priority: "NORMAL",
+    title: "Request for administrative review",
+    residentStatement: "I disagree with the benefit determination.",
+    requestedOutcome: "Review and correct the determination.",
+    submissionChannel: "ONLINE",
+    submittedAt: fixedNow,
+    acknowledgedAt: null,
+    responseDueAt: "2027-01-23T12:00:00.000Z",
+    hearingAt: null,
+    decisionIssuedAt: null,
+    outcome: "PENDING",
+    decisionSummary: null,
+    assignedActorId: null,
+    createdAt: fixedNow,
+    updatedAt: fixedNow,
+    closedAt: null,
     version: 1,
     ...overrides,
-  } as AppealRecord;
+  };
 }
 
 function createRepository(
   initial: AppealRecord[] = [],
 ): AppealRepository {
   const records = new Map(
-    initial.map((record) => [record.appealId, record]),
+    initial.map((record) => [record.appealId, { ...record }]),
   );
 
-  return {
+  const evidence = new Map<string, Awaited<
+    ReturnType<AppealRepository["findEvidence"]>
+  >>();
+
+  let repository: AppealRepository;
+
+  repository = {
     async create(record) {
       if (records.has(record.appealId)) {
         throw new Error("Duplicate appeal identifier");
       }
 
-      records.set(record.appealId, record);
-      return record;
+      records.set(record.appealId, { ...record });
     },
 
-    async findById(appealId) {
-      return records.get(appealId) ?? null;
+    async findById(id) {
+      const record = records.get(id);
+      return record ? { ...record } : null;
     },
 
-    async findByResident(residentId) {
-      return [...records.values()].filter(
-        (record) => record.residentId === residentId,
+    async findByResident(requestedResidentId, options) {
+      const matching = [...records.values()].filter(
+        (record) => record.residentId === requestedResidentId,
       );
+
+      const offset = options?.offset ?? 0;
+      const limit = options?.limit;
+
+      return matching
+        .slice(offset, limit === undefined ? undefined : offset + limit)
+        .map((record) => ({ ...record }));
     },
 
-    async update(input) {
-      const current = records.get(input.appealId);
+    async update(id, expectedVersion, updatedRecord) {
+      const current = records.get(id);
 
-      if (
-        !current ||
-        current.version !== input.expectedVersion
-      ) {
-        return null;
+      if (!current || current.version !== expectedVersion) {
+        return false;
       }
 
-      const updated = {
-        ...current,
-        ...input.changes,
-        version: current.version + 1,
-      };
-
-      records.set(input.appealId, updated);
-      return updated;
+      records.set(id, { ...updatedRecord });
+      return true;
     },
-  } as AppealRepository;
+
+    async addEvidence(item) {
+      const existing = evidence.get(item.appealId) ?? [];
+      evidence.set(item.appealId, [...existing, item]);
+    },
+
+    async findEvidence(id) {
+      return [...(evidence.get(id) ?? [])];
+    },
+
+    async transaction(operation) {
+      return operation(repository);
+    },
+  };
+
+  return repository;
 }
 
 function createAuditWriter(): AppealAuditWriter {
   return {
-    write: vi.fn(async () => undefined),
+    append: vi.fn(async () => undefined),
   };
 }
 
 function createService(
   repository: AppealRepository,
-  auditWriter: AppealAuditWriter,
+  audit: AppealAuditWriter,
 ) {
+  let nextId = 0;
+
   return new AppealCoordinationService({
     repository,
-    auditWriter,
-    idGenerator: () => "generated-appeal-id",
-    clock: () => new Date("2026-12-24T12:00:00.000Z"),
+    audit,
+    clock: {
+      now: () => new Date(fixedNow),
+    },
+    ids: {
+      next: () => {
+        nextId += 1;
+        return `55555555-5555-4555-8555-${String(nextId).padStart(12, "0")}`;
+      },
+    },
   });
 }
 
-const residentActor = {
-  actorId: "resident-001",
-  role: "resident",
-  residentId: "resident-001",
+const residentActor: AppealActor = {
+  actorId: residentId,
+  actorType: "RESIDENT",
+  residentId,
 };
 
-const caseWorkerActor = {
-  actorId: "worker-001",
-  role: "case_worker",
-  residentId: "resident-001",
+const otherResidentActor: AppealActor = {
+  actorId: otherResidentId,
+  actorType: "RESIDENT",
+  residentId: otherResidentId,
+};
+
+const caseWorkerActor: AppealActor = {
+  actorId: workerId,
+  actorType: "CASE_WORKER",
+  residentId: null,
+};
+
+const createRequest: CreateAppealRequest = {
+  program: "SNAP",
+  appealType: "BENEFIT_DENIAL",
+  title: "Request for administrative review",
+  residentStatement: "I disagree with the benefit determination.",
+  requestedOutcome: "Review and correct the determination.",
+  submissionChannel: "ONLINE",
 };
 
 describe("AppealCoordinationService", () => {
   it("creates an appeal for the resident", async () => {
     const repository = createRepository();
-    const auditWriter = createAuditWriter();
-    const service = createService(repository, auditWriter);
+    const audit = createAuditWriter();
+    const service = createService(repository, audit);
 
     const result = await service.createAppeal(
-      {
-        residentId: "resident-001",
-        caseId: "case-001",
-        reason: "Request for administrative review",
-      },
+      residentId,
       residentActor,
+      createRequest,
     );
 
-    expect(result.residentId).toBe("resident-001");
-    expect(result.caseId).toBe("case-001");
+    expect(result.residentId).toBe(residentId);
+    expect(result.program).toBe("SNAP");
+    expect(result.status).toBe("DRAFT");
     expect(result.version).toBe(1);
-    expect(auditWriter.write).toHaveBeenCalledTimes(1);
+    expect(audit.append).toHaveBeenCalledTimes(1);
   });
 
   it("rejects a resident creating an appeal for another resident", async () => {
+    const repository = createRepository();
     const service = createService(
-      createRepository(),
+      repository,
       createAuditWriter(),
     );
 
     await expect(
       service.createAppeal(
-        {
-          residentId: "resident-002",
-          caseId: "case-002",
-          reason: "Request for administrative review",
-        },
+        otherResidentId,
         residentActor,
+        createRequest,
       ),
-    ).rejects.toBeInstanceOf(AppealCoordinationError);
+    ).rejects.toMatchObject({
+      name: "AppealCoordinationError",
+      code: "FORBIDDEN",
+    });
+
+    expect(
+      await repository.findByResident(otherResidentId),
+    ).toHaveLength(0);
   });
 
   it("allows the resident to retrieve their own appeal", async () => {
@@ -162,12 +233,13 @@ describe("AppealCoordinationService", () => {
       residentActor,
     );
 
-    expect(result?.appealId).toBe(record.appealId);
+    expect(result.appealId).toBe(record.appealId);
+    expect(result.residentId).toBe(residentId);
   });
 
   it("rejects access to another resident's appeal", async () => {
     const record = createAppealRecord({
-      residentId: "resident-002",
+      residentId: otherResidentId,
     });
 
     const service = createService(
@@ -180,10 +252,13 @@ describe("AppealCoordinationService", () => {
         record.appealId,
         residentActor,
       ),
-    ).rejects.toBeInstanceOf(AppealCoordinationError);
+    ).rejects.toMatchObject({
+      name: "AppealCoordinationError",
+      code: "FORBIDDEN",
+    });
   });
 
-  it("allows an authorized case worker to retrieve an assigned appeal", async () => {
+  it("allows a case worker to retrieve an appeal under the current staff VIEW policy", async () => {
     const record = createAppealRecord();
 
     const service = createService(
@@ -196,7 +271,8 @@ describe("AppealCoordinationService", () => {
       caseWorkerActor,
     );
 
-    expect(result?.residentId).toBe("resident-001");
+    expect(result.appealId).toBe(record.appealId);
+    expect(result.residentId).toBe(residentId);
   });
 
   it("rejects a stale appeal update", async () => {
@@ -209,34 +285,41 @@ describe("AppealCoordinationService", () => {
 
     await expect(
       service.updateAppeal(
+        caseWorkerActor,
         {
           appealId: record.appealId,
           expectedVersion: 99,
-          status: "under_review",
+          status: "UNDER_REVIEW",
         },
-        caseWorkerActor,
       ),
-    ).rejects.toBeInstanceOf(AppealCoordinationError);
+    ).rejects.toMatchObject({
+      name: "AppealCoordinationError",
+      code: "VERSION_CONFLICT",
+    });
   });
 
   it("records appeal creation in the audit writer", async () => {
-    const auditWriter = createAuditWriter();
+    const audit = createAuditWriter();
 
     const service = createService(
       createRepository(),
-      auditWriter,
+      audit,
     );
 
     await service.createAppeal(
-      {
-        residentId: "resident-001",
-        caseId: "case-001",
-        reason: "Request for administrative review",
-      },
+      residentId,
       residentActor,
+      createRequest,
     );
 
-    expect(auditWriter.write).toHaveBeenCalledTimes(1);
+    expect(audit.append).toHaveBeenCalledTimes(1);
+    expect(audit.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: "APPEAL_CREATED",
+        residentId,
+        actorId: residentActor.actorId,
+      }),
+    );
   });
 
   it("does not mutate the original appeal record", async () => {
@@ -249,12 +332,12 @@ describe("AppealCoordinationService", () => {
     );
 
     await service.updateAppeal(
+      caseWorkerActor,
       {
         appealId: record.appealId,
         expectedVersion: 1,
-        status: "under_review",
+        status: "UNDER_REVIEW",
       },
-      caseWorkerActor,
     );
 
     expect(record).toEqual(original);
@@ -262,7 +345,7 @@ describe("AppealCoordinationService", () => {
 
   it("rejects an invalid appeal status transition", async () => {
     const record = createAppealRecord({
-      status: "closed",
+      status: "SUBMITTED",
     });
 
     const service = createService(
@@ -272,27 +355,33 @@ describe("AppealCoordinationService", () => {
 
     await expect(
       service.updateAppeal(
+        caseWorkerActor,
         {
           appealId: record.appealId,
           expectedVersion: 1,
-          status: "submitted",
+          status: "DRAFT",
         },
-        caseWorkerActor,
       ),
-    ).rejects.toBeInstanceOf(AppealCoordinationError);
+    ).rejects.toMatchObject({
+      name: "AppealCoordinationError",
+      code: "INVALID_TRANSITION",
+    });
   });
 
-  it("keeps the appeal record available when no repository record exists", async () => {
+  it("returns NOT_FOUND when no repository record exists", async () => {
     const service = createService(
       createRepository(),
       createAuditWriter(),
     );
 
-    const result = await service.getAppeal(
-      "missing-appeal",
-      residentActor,
-    );
-
-    expect(result).toBeNull();
+    await expect(
+      service.getAppeal(
+        "66666666-6666-4666-8666-666666666666",
+        residentActor,
+      ),
+    ).rejects.toMatchObject({
+      name: "AppealCoordinationError",
+      code: "NOT_FOUND",
+    });
   });
 });

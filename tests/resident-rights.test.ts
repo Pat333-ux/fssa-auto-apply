@@ -1,5 +1,4 @@
-
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   ResidentRightsService,
@@ -7,282 +6,437 @@ import {
 } from "../src/services/resident-rights.js";
 
 import type {
-  ResidentRightsRepository,
-  ResidentRightsAuditWriter,
+  RightsRequest,
+  RightsActor,
+  RightsEvent,
+  RightsRepository,
+  RightsTransaction,
 } from "../src/services/resident-rights.js";
 
-import type {
-  ResidentRightsRecord,
-} from "../src/contracts/resident-rights.js";
+const residentId = "11111111-1111-4111-8111-111111111111";
+const otherResidentId = "22222222-2222-4222-8222-222222222222";
+const workerId = "33333333-3333-4333-8333-333333333333";
+const representativeId = "44444444-4444-4444-8444-444444444444";
 
-function createRightsRecord(
-  overrides: Partial<ResidentRightsRecord> = {},
-): ResidentRightsRecord {
+const fixedNow = new Date("2026-12-28T12:00:00.000Z");
+
+function createRequest(
+  overrides: Partial<RightsRequest> = {},
+): RightsRequest {
   return {
-    rightsRecordId: "rights-001",
-    residentId: "resident-001",
-    rightsNoticeVersion: "1.0",
-    acknowledged: false,
-    createdAt: "2026-12-24T12:00:00.000Z",
-    version: 1,
+    requestId: "55555555-5555-4555-8555-555555555555",
+    residentId,
+    rightType: "REQUEST_ADMINISTRATIVE_REVIEW",
+    category: "ADMINISTRATIVE_PROCESS",
+    status: "OPEN",
+    priority: "NORMAL",
+    description: "Request an explanation of an administrative decision.",
+    relatedCaseId: null,
+    relatedDecisionId: null,
+    assignedActorId: null,
+    createdAt: "2026-12-20T12:00:00.000Z",
+    updatedAt: "2026-12-20T12:00:00.000Z",
+    dueAt: "2026-12-25T12:00:00.000Z",
+    resolvedAt: null,
+    resolutionSummary: null,
+    version: 0,
     ...overrides,
-  } as ResidentRightsRecord;
-}
-
-function createRepository(
-  initial: ResidentRightsRecord[] = [],
-): ResidentRightsRepository {
-  const records = new Map(
-    initial.map((record) => [
-      record.rightsRecordId,
-      record,
-    ]),
-  );
-
-  return {
-    async create(record) {
-      if (records.has(record.rightsRecordId)) {
-        throw new Error("Duplicate rights record");
-      }
-
-      records.set(record.rightsRecordId, record);
-      return record;
-    },
-
-    async findById(rightsRecordId) {
-      return records.get(rightsRecordId) ?? null;
-    },
-
-    async findByResident(residentId) {
-      return [...records.values()].filter(
-        (record) => record.residentId === residentId,
-      );
-    },
-
-    async update(input) {
-      const current = records.get(input.rightsRecordId);
-
-      if (
-        !current ||
-        current.version !== input.expectedVersion
-      ) {
-        return null;
-      }
-
-      const updated = {
-        ...current,
-        ...input.changes,
-        version: current.version + 1,
-      };
-
-      records.set(input.rightsRecordId, updated);
-      return updated;
-    },
-  } as ResidentRightsRepository;
-}
-
-function createAuditWriter(): ResidentRightsAuditWriter {
-  return {
-    write: vi.fn(async () => undefined),
   };
 }
 
-function createService(
-  repository: ResidentRightsRepository,
-  auditWriter: ResidentRightsAuditWriter,
-) {
+function createRepository(initial: RightsRequest[] = []) {
+  const records = new Map(
+    initial.map((request) => [
+      request.requestId,
+      { ...request },
+    ]),
+  );
+
+  const events: RightsEvent[] = [];
+
+  const transaction: RightsTransaction = {
+    async findByIdForUpdate(requestId) {
+      return records.get(requestId) ?? null;
+    },
+
+    async insert(request) {
+      if (records.has(request.requestId)) {
+        throw new Error("Duplicate resident rights request.");
+      }
+      records.set(request.requestId, { ...request });
+    },
+
+    async replace(request) {
+      records.set(request.requestId, { ...request });
+    },
+
+    async findByResident(id) {
+      return [...records.values()].filter(
+        (request) => request.residentId === id,
+      );
+    },
+
+    async findOpenRequests(before) {
+      return [...records.values()].filter(
+        (request) =>
+          !["RESOLVED", "CLOSED"].includes(request.status) &&
+          request.dueAt !== null &&
+          request.dueAt <= before,
+      );
+    },
+
+    async appendEvent(event) {
+      events.push(event);
+    },
+  };
+
+  const repository: RightsRepository = {
+    async transaction(operation) {
+      return operation(transaction);
+    },
+  };
+
+  return { repository, records, events };
+}
+
+function createService(repository: RightsRepository) {
+  let sequence = 100;
+
   return new ResidentRightsService({
     repository,
-    auditWriter,
-    idGenerator: () => "generated-rights-id",
-    clock: () => new Date("2026-12-24T12:00:00.000Z"),
+    clock: () => new Date(fixedNow),
+    createId: () =>
+      `aaaaaaaa-aaaa-4aaa-8aaa-${String(sequence++).padStart(12, "0")}`,
+    defaultDueDays: 5,
   });
 }
 
-const residentActor = {
-  actorId: "resident-001",
-  role: "resident",
-  residentId: "resident-001",
+const residentActor: RightsActor = {
+  actorId: residentId,
+  actorType: "RESIDENT",
+  residentId,
 };
 
-const caseWorkerActor = {
-  actorId: "worker-001",
-  role: "case_worker",
-  residentId: "resident-001",
+const otherResidentActor: RightsActor = {
+  actorId: otherResidentId,
+  actorType: "RESIDENT",
+  residentId: otherResidentId,
+};
+
+const caseWorkerActor: RightsActor = {
+  actorId: workerId,
+  actorType: "CASE_WORKER",
+  residentId: null,
+};
+
+const representativeActor: RightsActor = {
+  actorId: representativeId,
+  actorType: "AUTHORIZED_REPRESENTATIVE",
+  residentId,
+};
+
+const createInput = {
+  rightType: "REQUEST_ADMINISTRATIVE_REVIEW",
+  category: "ADMINISTRATIVE_PROCESS",
+  description: "Please review the administrative decision.",
 };
 
 describe("ResidentRightsService", () => {
-  it("creates a rights record for a resident", async () => {
-    const repository = createRepository();
-    const auditWriter = createAuditWriter();
-    const service = createService(repository, auditWriter);
+  it("creates a request using authenticated resident identity", async () => {
+    const { repository, records, events } = createRepository();
+    const service = createService(repository);
 
-    const result = await service.createRightsRecord(
-      {
-        residentId: "resident-001",
-        rightsNoticeVersion: "1.0",
-      },
+    const result = await service.createRequest({
+      actor: residentActor,
+      input: createInput,
+    });
+
+    expect(result.residentId).toBe(residentId);
+    expect(result.status).toBe("OPEN");
+    expect(result.priority).toBe("NORMAL");
+    expect(result.version).toBe(0);
+    expect(result.dueAt).toBe("2027-01-02T12:00:00.000Z");
+    expect(records.size).toBe(1);
+    expect(events).toHaveLength(1);
+    expect(events[0].eventType).toBe("RIGHT_REQUEST_CREATED");
+    expect(events[0].newStatus).toBe("OPEN");
+  });
+
+  it("rejects staff submitting a resident request", async () => {
+    const { repository } = createRepository();
+    const service = createService(repository);
+
+    await expect(
+      service.createRequest({
+        actor: caseWorkerActor,
+        input: createInput,
+      }),
+    ).rejects.toMatchObject({ code: "ACCESS_DENIED" });
+  });
+
+  it("allows a resident to retrieve their own request", async () => {
+    const request = createRequest();
+    const { repository } = createRepository([request]);
+    const service = createService(repository);
+
+    const result = await service.getRequest(
+      request.requestId,
+      residentActor,
+    );
+
+    expect(result.requestId).toBe(request.requestId);
+    expect(result.residentId).toBe(residentId);
+  });
+
+  it("rejects access to another resident's request", async () => {
+    const request = createRequest({ residentId: otherResidentId });
+    const { repository } = createRepository([request]);
+    const service = createService(repository);
+
+    await expect(
+      service.getRequest(request.requestId, residentActor),
+    ).rejects.toMatchObject({ code: "ACCESS_DENIED" });
+  });
+
+  it("does not grant representative access without authorization", async () => {
+    const request = createRequest();
+    const { repository } = createRepository([request]);
+    const service = createService(repository);
+
+    await expect(
+      service.getRequest(request.requestId, representativeActor),
+    ).rejects.toMatchObject({ code: "ACCESS_DENIED" });
+  });
+
+  it("allows staff to view a request", async () => {
+    const request = createRequest();
+    const { repository } = createRepository([request]);
+    const service = createService(repository);
+
+    const result = await service.getRequest(
+      request.requestId,
       caseWorkerActor,
     );
 
-    expect(result.residentId).toBe("resident-001");
-    expect(result.acknowledged).toBe(false);
-    expect(result.version).toBe(1);
-    expect(auditWriter.write).toHaveBeenCalledTimes(1);
+    expect(result.requestId).toBe(request.requestId);
   });
 
-  it("allows a resident to retrieve their own rights record", async () => {
-    const record = createRightsRecord();
-    const service = createService(
-      createRepository([record]),
-      createAuditWriter(),
-    );
-
-    const result = await service.getRightsRecord(
-      record.rightsRecordId,
-      residentActor,
-    );
-
-    expect(result?.residentId).toBe("resident-001");
-  });
-
-  it("rejects a resident attempting to retrieve another resident's record", async () => {
-    const record = createRightsRecord({
-      residentId: "resident-002",
+  it("returns only the authenticated resident's requests", async () => {
+    const ownRequest = createRequest();
+    const otherRequest = createRequest({
+      requestId: "66666666-6666-4666-8666-666666666666",
+      residentId: otherResidentId,
     });
 
-    const service = createService(
-      createRepository([record]),
-      createAuditWriter(),
-    );
+    const { repository } = createRepository([
+      ownRequest,
+      otherRequest,
+    ]);
+    const service = createService(repository);
 
-    await expect(
-      service.getRightsRecord(
-        record.rightsRecordId,
-        residentActor,
-      ),
-    ).rejects.toBeInstanceOf(ResidentRightsError);
-  });
-
-  it("records resident acknowledgment of a rights notice", async () => {
-    const record = createRightsRecord();
-    const service = createService(
-      createRepository([record]),
-      createAuditWriter(),
-    );
-
-    const result = await service.acknowledgeRightsNotice(
-      {
-        rightsRecordId: record.rightsRecordId,
-        expectedVersion: 1,
-      },
+    const results = await service.getResidentRequests(
+      residentId,
       residentActor,
     );
 
-    expect(result.acknowledged).toBe(true);
-    expect(result.version).toBe(2);
+    expect(results).toHaveLength(1);
+    expect(results[0].requestId).toBe(ownRequest.requestId);
   });
 
-  it("rejects acknowledgment when the supplied version is stale", async () => {
-    const record = createRightsRecord();
-    const service = createService(
-      createRepository([record]),
-      createAuditWriter(),
-    );
+  it("rejects a resident requesting another resident's list", async () => {
+    const { repository } = createRepository();
+    const service = createService(repository);
 
     await expect(
-      service.acknowledgeRightsNotice(
-        {
-          rightsRecordId: record.rightsRecordId,
-          expectedVersion: 99,
-        },
-        residentActor,
-      ),
-    ).rejects.toBeInstanceOf(ResidentRightsError);
+      service.getResidentRequests(otherResidentId, residentActor),
+    ).rejects.toMatchObject({ code: "ACCESS_DENIED" });
   });
 
-  it("does not interpret acknowledgment as a waiver of rights", async () => {
-    const record = createRightsRecord();
-    const service = createService(
-      createRepository([record]),
-      createAuditWriter(),
-    );
+  it("records administrative acknowledgment as an event", async () => {
+    const request = createRequest();
+    const { repository, events } = createRepository([request]);
+    const service = createService(repository);
 
-    const result = await service.acknowledgeRightsNotice(
-      {
-        rightsRecordId: record.rightsRecordId,
-        expectedVersion: 1,
+    const result = await service.updateRequest({
+      actor: caseWorkerActor,
+      input: {
+        requestId: request.requestId,
+        expectedVersion: 0,
+        status: "ACKNOWLEDGED",
       },
-      residentActor,
-    );
+    });
 
-    expect(result.acknowledged).toBe(true);
+    expect(result.status).toBe("ACKNOWLEDGED");
+    expect(result.version).toBe(1);
+    expect(events).toHaveLength(1);
+    expect(events[0].eventType).toBe(
+      "RIGHT_REQUEST_ACKNOWLEDGED",
+    );
+  });
+
+  it("does not treat acknowledgment as a waiver of resident rights", async () => {
+    const request = createRequest();
+    const { repository } = createRepository([request]);
+    const service = createService(repository);
+
+    const result = await service.updateRequest({
+      actor: caseWorkerActor,
+      input: {
+        requestId: request.requestId,
+        expectedVersion: 0,
+        status: "ACKNOWLEDGED",
+      },
+    });
+
+    expect(result.status).toBe("ACKNOWLEDGED");
     expect(result).not.toHaveProperty("rightsWaived");
     expect(result).not.toHaveProperty("waiverAccepted");
   });
 
-  it("allows an assigned case worker to access the resident's record", async () => {
-    const record = createRightsRecord();
-    const service = createService(
-      createRepository([record]),
-      createAuditWriter(),
-    );
+  it("rejects an update with a stale version", async () => {
+    const request = createRequest();
+    const { repository } = createRepository([request]);
+    const service = createService(repository);
 
-    const result = await service.getRightsRecord(
-      record.rightsRecordId,
+    await expect(
+      service.updateRequest({
+        actor: caseWorkerActor,
+        input: {
+          requestId: request.requestId,
+          expectedVersion: 99,
+          status: "ACKNOWLEDGED",
+        },
+      }),
+    ).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+  });
+
+  it("rejects an invalid status transition", async () => {
+    const request = createRequest({
+      status: "CLOSED",
+      updatedAt: "2026-12-22T12:00:00.000Z",
+      resolvedAt: "2026-12-21T12:00:00.000Z",
+      resolutionSummary: "Administrative review completed.",
+    });
+
+    const { repository } = createRepository([request]);
+    const service = createService(repository);
+
+    await expect(
+      service.updateRequest({
+        actor: caseWorkerActor,
+        input: {
+          requestId: request.requestId,
+          expectedVersion: 0,
+          status: "ACKNOWLEDGED",
+        },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_TRANSITION" });
+  });
+
+  it("requires a resolution summary when resolving", async () => {
+    const request = createRequest();
+    const { repository } = createRepository([request]);
+    const service = createService(repository);
+
+    await expect(
+      service.updateRequest({
+        actor: caseWorkerActor,
+        input: {
+          requestId: request.requestId,
+          expectedVersion: 0,
+          status: "RESOLVED",
+        },
+      }),
+    ).rejects.toMatchObject({ code: "RESOLUTION_REQUIRED" });
+  });
+
+  it("records a resolution with a summary and timestamp", async () => {
+    const request = createRequest();
+    const { repository, events } = createRepository([request]);
+    const service = createService(repository);
+
+    const result = await service.updateRequest({
+      actor: caseWorkerActor,
+      input: {
+        requestId: request.requestId,
+        expectedVersion: 0,
+        status: "RESOLVED",
+        resolutionSummary: "The administrative review was completed.",
+      },
+    });
+
+    expect(result.status).toBe("RESOLVED");
+    expect(result.resolvedAt).toBe(fixedNow.toISOString());
+    expect(result.resolutionSummary).toBe(
+      "The administrative review was completed.",
+    );
+    expect(events[0].eventType).toBe("RIGHT_REQUEST_RESOLVED");
+  });
+
+  it("escalates an overdue request and records an event", async () => {
+    const request = createRequest();
+    const { repository, events } = createRepository([request]);
+    const service = createService(repository);
+
+    const result = await service.escalateOverdueRequest(
+      request.requestId,
       caseWorkerActor,
     );
 
-    expect(result?.rightsRecordId).toBe(record.rightsRecordId);
+    expect(result.priority).toBe("HIGH");
+    expect(result.version).toBe(1);
+    expect(events).toHaveLength(1);
+    expect(events[0].eventType).toBe("RIGHT_REQUEST_ESCALATED");
   });
 
-  it("records acknowledgment in the audit writer", async () => {
-    const record = createRightsRecord();
-    const auditWriter = createAuditWriter();
+  it("rejects escalation when a request is not overdue", async () => {
+    const request = createRequest({
+      dueAt: "2027-01-05T12:00:00.000Z",
+    });
 
-    const service = createService(
-      createRepository([record]),
-      auditWriter,
-    );
+    const { repository } = createRepository([request]);
+    const service = createService(repository);
 
-    await service.acknowledgeRightsNotice(
-      {
-        rightsRecordId: record.rightsRecordId,
-        expectedVersion: 1,
+    await expect(
+      service.escalateOverdueRequest(
+        request.requestId,
+        caseWorkerActor,
+      ),
+    ).rejects.toMatchObject({ code: "INVALID_TRANSITION" });
+  });
+
+  it("does not mutate the original request during an update", async () => {
+    const request = createRequest();
+    const original = { ...request };
+
+    const { repository } = createRepository([request]);
+    const service = createService(repository);
+
+    await service.updateRequest({
+      actor: caseWorkerActor,
+      input: {
+        requestId: request.requestId,
+        expectedVersion: 0,
+        status: "ACKNOWLEDGED",
       },
-      residentActor,
-    );
+    });
 
-    expect(auditWriter.write).toHaveBeenCalledTimes(1);
+    expect(request).toEqual(original);
   });
 
-  it("does not mutate the original rights record", async () => {
-    const record = createRightsRecord();
-    const original = { ...record };
+  it("rejects an invalid authenticated actor", async () => {
+    const { repository } = createRepository();
+    const service = createService(repository);
 
-    const service = createService(
-      createRepository([record]),
-      createAuditWriter(),
-    );
-
-    await service.acknowledgeRightsNotice(
-      {
-        rightsRecordId: record.rightsRecordId,
-        expectedVersion: 1,
-      },
-      residentActor,
-    );
-
-    expect(record).toEqual(original);
-  });
-
-  it("returns an empty result for a resident without a rights record", async () => {
-    const repository = createRepository();
-
-    const records = await repository.findByResident(
-      "resident-001",
-    );
-
-    expect(records).toEqual([]);
+    await expect(
+      service.createRequest({
+        actor: {
+          actorId: "not-a-uuid",
+          actorType: "RESIDENT",
+          residentId,
+        },
+        input: createInput,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_ACTOR" });
   });
 });
