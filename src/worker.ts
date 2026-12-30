@@ -6,9 +6,13 @@ import { pathToFileURL } from "node:url";
 import { loadConfig } from "./config.js";
 import { canonicalJson, sha256Prefixed } from "./crypto.js";
 import { prisma } from "./db.js";
+import { ActionAuditRepository } from "./intelligence/action-engine/persistence/action-audit.repository.js";
+import { ActionAuditService } from "./intelligence/action-engine/persistence/action-audit.service.js";
+import { AuditIntegrityMonitor } from "./intelligence/action-engine/persistence/audit-integrity-monitor.js";
 
 export const FSSA_SCANNER_QUEUE = "fssa-deadline-scanner";
 const SCAN_INTERVAL_MS = 5 * 60 * 1000;
+const AUDIT_VERIFY_INTERVAL_MS = 5 * 60 * 1000;
 const REMINDER_WINDOW_MS = 72 * 60 * 60 * 1000;
 
 function activeConsentWhere(now: Date) {
@@ -152,8 +156,50 @@ async function main() {
   const config = loadConfig();
   const connection = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
   const health = Fastify({ logger: config.NODE_ENV !== "test" });
-  health.get("/health", async () => ({ status: "ok", service: "fssa-auto-apply-worker" }));
   const queue = new Queue(FSSA_SCANNER_QUEUE, { connection });
+
+  const auditRepository = new ActionAuditRepository(prisma, {
+    hmacSecret: config.ACTION_AUDIT_HMAC_SECRET,
+    maxRecordsPerAction: 100
+  });
+  const auditService = new ActionAuditService(auditRepository);
+  const auditMonitor = new AuditIntegrityMonitor(auditService);
+
+  let latestAuditIntegrity:
+    | Awaited<ReturnType<typeof auditMonitor.run>>
+    | undefined;
+
+  health.get("/health", async () => ({
+    status: "ok",
+    service: "fssa-auto-apply-worker"
+  }));
+
+  health.get("/health/audit-integrity", async (_request, reply) => {
+    if (!latestAuditIntegrity) {
+      return reply.code(503).send({
+        status: "UNKNOWN",
+        message: "Audit integrity verification has not run yet"
+      });
+    }
+
+    const result = latestAuditIntegrity;
+
+    return {
+      status: result.status,
+      valid: result.valid,
+      checkedAt: result.checkedAt,
+      durationMs: result.durationMs,
+      totalRecords: result.totalRecords,
+      verifiedRecords: result.verifiedRecords,
+      ...(result.failedSequence !== undefined
+        ? { failedSequence: result.failedSequence }
+        : {}),
+      ...(result.failureCategory !== undefined
+        ? { failureCategory: result.failureCategory }
+        : {})
+    };
+  });
+
   let worker: Worker | undefined;
 
   let stopping = false;
@@ -180,12 +226,42 @@ async function main() {
       }
     );
 
+    await queue.add(
+      "verify-audit-integrity",
+      {},
+      {
+        repeat: { every: AUDIT_VERIFY_INTERVAL_MS },
+        jobId: "periodic-audit-integrity-verification"
+      }
+    );
+
     worker = new Worker(
       FSSA_SCANNER_QUEUE,
-      async () => runDeadlineScanPass(prisma),
+      async (job) => {
+        if (job.name === "scan-deadlines") {
+          return runDeadlineScanPass(prisma);
+        }
+
+        if (job.name === "verify-audit-integrity") {
+          const result = await auditMonitor.run();
+          latestAuditIntegrity = result;
+
+          if (result.status !== "HEALTHY") {
+            console.warn("Audit integrity monitor reported:", {
+              status: result.status,
+              failureCategory: result.failureCategory,
+              failedSequence: result.failedSequence
+            });
+          }
+
+          return result;
+        }
+
+        throw new Error(`Unsupported FSSA worker job: ${job.name}`);
+      },
       { connection, concurrency: 1 }
     );
-    worker.on("error", (error) => console.error("FSSA deadline worker error:", error));
+    worker.on("error", (error) => console.error("FSSA worker error:", error));
 
     await health.listen({ port: config.PORT, host: config.HOST });
     console.log("fssa-auto-apply BullMQ worker started.");
