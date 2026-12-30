@@ -4,6 +4,8 @@ import {
   createFssaWorkerProcessor,
   getAuditIntegrityHealth,
   getWorkerExecutionHealth,
+  getQueueHealth,
+  QueueStallTracker,
   WorkerExecutionTracker
 } from "../src/worker.js";
 
@@ -338,5 +340,101 @@ describe("FSSA worker execution health", () => {
       status: "STALE",
       healthy: false
     });
+  });
+});
+
+
+describe("FSSA queue health", () => {
+  const healthyCounts = {
+    waiting: 0,
+    active: 0,
+    delayed: 0,
+    failed: 0
+  };
+
+  it("reports HEALTHY when there are no failed or stalled jobs", () => {
+    const tracker = new QueueStallTracker();
+
+    expect(
+      getQueueHealth(healthyCounts, tracker.snapshot())
+    ).toMatchObject({
+      status: "HEALTHY",
+      healthy: true,
+      queue: healthyCounts,
+      stalled: {
+        totalStalled: 0,
+        lastStalledAt: null
+      }
+    });
+  });
+
+  it("allows waiting, active, and delayed jobs", () => {
+    const tracker = new QueueStallTracker();
+
+    const result = getQueueHealth({
+      waiting: 3,
+      active: 1,
+      delayed: 2,
+      failed: 0
+    }, tracker.snapshot());
+
+    expect(result.status).toBe("HEALTHY");
+    expect(result.healthy).toBe(true);
+  });
+
+  it("reports DEGRADED when failed jobs exist", () => {
+    const tracker = new QueueStallTracker();
+
+    const result = getQueueHealth({
+      ...healthyCounts,
+      failed: 1
+    }, tracker.snapshot());
+
+    expect(result.status).toBe("DEGRADED");
+    expect(result.healthy).toBe(false);
+  });
+
+  it("tracks stalled events and reports DEGRADED", () => {
+    const tracker = new QueueStallTracker();
+    const stalledAt = new Date("2026-12-30T14:00:00.000Z");
+
+    tracker.recordStalled(stalledAt);
+
+    expect(tracker.snapshot()).toEqual({
+      totalStalled: 1,
+      lastStalledAt: stalledAt.toISOString()
+    });
+
+    const result = getQueueHealth(
+      healthyCounts,
+      tracker.snapshot()
+    );
+
+    expect(result.status).toBe("DEGRADED");
+    expect(result.healthy).toBe(false);
+  });
+
+  it("rejects invalid queue counts", () => {
+    const tracker = new QueueStallTracker();
+
+    const result = getQueueHealth({
+      ...healthyCounts,
+      waiting: -1
+    }, tracker.snapshot());
+
+    expect(result.status).toBe("DEGRADED");
+    expect(result.healthy).toBe(false);
+  });
+
+  it("accumulates multiple stalled events", () => {
+    const tracker = new QueueStallTracker();
+
+    tracker.recordStalled(new Date("2026-12-30T14:00:00.000Z"));
+    tracker.recordStalled(new Date("2026-12-30T14:01:00.000Z"));
+
+    expect(tracker.snapshot().totalStalled).toBe(2);
+    expect(tracker.snapshot().lastStalledAt).toBe(
+      "2026-12-30T14:01:00.000Z"
+    );
   });
 });

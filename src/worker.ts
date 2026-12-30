@@ -1,4 +1,4 @@
-import { Queue, Worker } from "bullmq";
+import { Queue, QueueEvents, Worker } from "bullmq";
 import Fastify from "fastify";
 import { Redis } from "ioredis";
 import { Prisma, PrismaClient } from "@prisma/client";
@@ -16,6 +16,57 @@ const AUDIT_VERIFY_INTERVAL_MS = 5 * 60 * 1000;
 
 const AUDIT_VERIFY_STALE_AFTER_MS =
   AUDIT_VERIFY_INTERVAL_MS * 2;
+
+export interface FssaQueueJobCounts {
+  waiting: number;
+  active: number;
+  delayed: number;
+  failed: number;
+}
+
+export class QueueStallTracker {
+  private totalStalled = 0;
+  private lastStalledAt: string | null = null;
+
+  recordStalled(at = new Date()): void {
+    this.totalStalled += 1;
+    this.lastStalledAt = at.toISOString();
+  }
+
+  snapshot() {
+    return {
+      totalStalled: this.totalStalled,
+      lastStalledAt: this.lastStalledAt
+    };
+  }
+}
+
+export function getQueueHealth(
+  counts: FssaQueueJobCounts,
+  stalled: ReturnType<QueueStallTracker["snapshot"]>
+) {
+  const validCounts = Object.values(counts).every(
+    (count) => Number.isSafeInteger(count) && count >= 0
+  );
+
+  const validStalledCount =
+    Number.isSafeInteger(stalled.totalStalled) &&
+    stalled.totalStalled >= 0;
+
+  const healthy =
+    validCounts &&
+    validStalledCount &&
+    counts.failed === 0 &&
+    stalled.totalStalled === 0;
+
+  return {
+    status: healthy ? "HEALTHY" as const : "DEGRADED" as const,
+    healthy,
+    queue: counts,
+    stalled,
+    checkedAt: new Date().toISOString()
+  };
+}
 
 export function getAuditIntegrityHealth(
   result: Awaited<ReturnType<AuditIntegrityMonitor["run"]>> | undefined,
@@ -357,6 +408,19 @@ async function main() {
   const connection = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
   const health = Fastify({ logger: config.NODE_ENV !== "test" });
   const queue = new Queue(FSSA_SCANNER_QUEUE, { connection });
+  const queueEvents = new QueueEvents(FSSA_SCANNER_QUEUE, {
+    connection: connection.duplicate()
+  });
+  const stallTracker = new QueueStallTracker();
+
+  queueEvents.on("stalled", ({ jobId }) => {
+    stallTracker.recordStalled();
+    console.warn("FSSA queue job stalled:", { jobId });
+  });
+
+  queueEvents.on("error", (error) => {
+    console.error("FSSA queue events error:", error);
+  });
 
   const auditRepository = new ActionAuditRepository(prisma, {
     hmacSecret: config.ACTION_AUDIT_HMAC_SECRET,
@@ -386,6 +450,36 @@ async function main() {
     return reply.code(200).send(result);
   });
 
+  health.get("/health/queue", async (_request, reply) => {
+    try {
+      const counts = await queue.getJobCounts(
+        "waiting",
+        "active",
+        "delayed",
+        "failed"
+      );
+
+      const result = getQueueHealth({
+        waiting: counts.waiting ?? 0,
+        active: counts.active ?? 0,
+        delayed: counts.delayed ?? 0,
+        failed: counts.failed ?? 0
+      }, stallTracker.snapshot());
+
+      if (!result.healthy) {
+        return reply.code(503).send(result);
+      }
+
+      return reply.code(200).send(result);
+    } catch {
+      return reply.code(503).send({
+        status: "UNKNOWN",
+        healthy: false,
+        message: "Queue health inspection failed"
+      });
+    }
+  });
+
   health.get("/health/worker", async (_request, reply) => {
     const result = getWorkerExecutionHealth(executionTracker.snapshot());
 
@@ -403,6 +497,7 @@ async function main() {
     if (stopping) return;
     stopping = true;
     await worker?.close();
+    await queueEvents.close();
     await queue.close();
     await connection.quit();
     await health.close();
@@ -413,6 +508,8 @@ async function main() {
   process.once("SIGTERM", () => void shutdown());
 
   try {
+    await queueEvents.waitUntilReady();
+
     await queue.add(
       "scan-deadlines",
       {},
