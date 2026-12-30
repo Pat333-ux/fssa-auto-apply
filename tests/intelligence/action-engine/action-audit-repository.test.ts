@@ -170,3 +170,155 @@ describe("ActionAuditRepository.verifyChain", () => {
     );
   });
 });
+
+
+function createChainedRecord(
+  sequence: number,
+  previousHash: string,
+  suffix: string
+) {
+  const recordedAt = new Date(
+    Date.parse(RECORDED_AT) + sequence * 1000
+  ).toISOString();
+
+  const chainedEvent: ActionAuditEvent = {
+    ...event,
+    eventId: `audit-event-${suffix}`,
+    actionId: `action-${suffix}`,
+    occurredAt: new Date(
+      Date.parse(event.occurredAt) + sequence * 1000
+    ).toISOString(),
+    metadata: {
+      source: "chain-test",
+      attempt: sequence
+    }
+  };
+
+  const hash = createHmac("sha256", SECRET)
+    .update(JSON.stringify({
+      event: chainedEvent,
+      sequence,
+      previousHash,
+      recordedAt
+    }))
+    .digest("hex");
+
+  return {
+    id: `database-id-${suffix}`,
+    eventId: chainedEvent.eventId,
+    actionId: chainedEvent.actionId,
+    sequence,
+    eventType: chainedEvent.eventType,
+    actorType: chainedEvent.actorType,
+    actorId: chainedEvent.actorReference ?? null,
+    previousStatus: null,
+    newStatus: null,
+    occurredAt: new Date(chainedEvent.occurredAt),
+    reason: chainedEvent.reason ?? null,
+    metadata: chainedEvent.metadata,
+    eventPayload: JSON.stringify(chainedEvent),
+    previousHash,
+    hash,
+    createdAt: new Date(recordedAt)
+  };
+}
+
+function createRepositoryWithRecords(
+  records: ReturnType<typeof createChainedRecord>[]
+) {
+  const prisma = {
+    actionAuditEvent: {
+      findMany: vi.fn().mockResolvedValue(records)
+    }
+  } as unknown as PrismaClient;
+
+  return new ActionAuditRepository(prisma, {
+    hmacSecret: SECRET,
+    maxRecordsPerAction: 100
+  });
+}
+
+describe("ActionAuditRepository multi-record chain verification", () => {
+  it("accepts a valid three-record audit chain", async () => {
+    const first = createChainedRecord(1, "GENESIS", "chain-001");
+    const second = createChainedRecord(2, first.hash, "chain-002");
+    const third = createChainedRecord(3, second.hash, "chain-003");
+
+    const repository = createRepositoryWithRecords([
+      first,
+      second,
+      third
+    ]);
+
+    await expect(repository.verifyChain()).resolves.toEqual({
+      valid: true,
+      verifiedRecords: 3
+    });
+  });
+
+  it("rejects a skipped sequence number", async () => {
+    const first = createChainedRecord(1, "GENESIS", "gap-001");
+    const second = createChainedRecord(3, first.hash, "gap-003");
+
+    const repository = createRepositoryWithRecords([
+      first,
+      second
+    ]);
+
+    const result = await repository.verifyChain();
+
+    expect(result.valid).toBe(false);
+    expect(result.verifiedRecords).toBe(1);
+    expect(result.failedSequence).toBe(3);
+    expect(result.error).toBe(
+      "Audit sequence or hash linkage mismatch"
+    );
+  });
+
+  it("rejects a broken previous-hash link", async () => {
+    const first = createChainedRecord(1, "GENESIS", "link-001");
+    const second = createChainedRecord(
+      2,
+      "BROKEN-PREVIOUS-HASH",
+      "link-002"
+    );
+
+    const repository = createRepositoryWithRecords([
+      first,
+      second
+    ]);
+
+    const result = await repository.verifyChain();
+
+    expect(result.valid).toBe(false);
+    expect(result.verifiedRecords).toBe(1);
+    expect(result.failedSequence).toBe(2);
+    expect(result.error).toBe(
+      "Audit sequence or hash linkage mismatch"
+    );
+  });
+
+  it("detects tampering with an earlier record in the chain", async () => {
+    const first = createChainedRecord(1, "GENESIS", "tamper-001");
+    const second = createChainedRecord(2, first.hash, "tamper-002");
+
+    const tamperedFirst = {
+      ...first,
+      hash: "0".repeat(64)
+    };
+
+    const repository = createRepositoryWithRecords([
+      tamperedFirst,
+      second
+    ]);
+
+    const result = await repository.verifyChain();
+
+    expect(result.valid).toBe(false);
+    expect(result.verifiedRecords).toBe(0);
+    expect(result.failedSequence).toBe(1);
+    expect(result.error).toBe(
+      "Audit record integrity verification failed"
+    );
+  });
+});
