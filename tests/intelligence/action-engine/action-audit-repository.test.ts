@@ -178,6 +178,61 @@ describe("ActionAuditRepository.verifyChainDetailed", () => {
     expect(findMany).toHaveBeenCalledTimes(2);
   });
 
+  it("rejects inconsistencies across mandatory database columns", async () => {
+    const tamperedColumns = [
+      { eventId: "tampered-event-id" },
+      { actionId: "tampered-action-id" },
+      { eventType: "TAMPERED_EVENT" },
+      { actorType: "TAMPERED_ACTOR" },
+      { occurredAt: new Date("2099-01-01T00:00:00.000Z") }
+    ];
+
+    for (const override of tamperedColumns) {
+      const repository = createRepository(
+        createRecord(override)
+      );
+
+      const report = await repository.verifyChainDetailed();
+
+      expect(report.valid).toBe(false);
+      expect(report.verifiedRecords).toBe(0);
+      expect(report.error).toContain("database columns");
+    }
+  });
+
+  it("rejects unexpected optional database column values", async () => {
+    const tamperedColumns = [
+      { actorId: "unexpected-actor-reference" },
+      { previousStatus: "UNEXPECTED_PREVIOUS_STATUS" },
+      { newStatus: "UNEXPECTED_NEW_STATUS" }
+    ];
+
+    for (const override of tamperedColumns) {
+      const repository = createRepository(
+        createRecord(override)
+      );
+
+      const report = await repository.verifyChainDetailed();
+
+      expect(report.valid).toBe(false);
+      expect(report.verifiedRecords).toBe(0);
+      expect(report.error).toContain("database columns");
+    }
+  });
+
+  it("does not accept an invalid database timestamp", async () => {
+    const repository = createRepository(
+      createRecord({
+        occurredAt: new Date("invalid")
+      })
+    );
+
+    const report = await repository.verifyChainDetailed();
+
+    expect(report.valid).toBe(false);
+    expect(report.verifiedRecords).toBe(0);
+  });
+
   it("classifies database column tampering", async () => {
     const repository = createRepository(
       createRecord({ actorId: "tampered-actor" })
@@ -219,6 +274,38 @@ describe("ActionAuditRepository.verifyChainDetailed", () => {
     expect(report.failureCategory).toBe(
       "INVALID_EVENT_PAYLOAD_STRUCTURE"
     );
+  });
+
+  it("rejects malformed audit event fields", async () => {
+    const invalidEvents: Record<string, unknown>[] = [
+      { ...event, eventId: "" },
+      { ...event, actionId: 42 },
+      { ...event, eventType: "UNKNOWN_EVENT" },
+      { ...event, actorType: "UNKNOWN_ACTOR" },
+      { ...event, previousStatus: "UNKNOWN_STATUS" },
+      { ...event, newStatus: null },
+      { ...event, occurredAt: "not-a-date" },
+      { ...event, actorReference: 42 },
+      { ...event, reason: "" },
+      { ...event, metadata: [] },
+      { ...event, metadata: { nested: { invalid: true } } }
+    ];
+
+    for (const invalidEvent of invalidEvents) {
+      const repository = createRepository(
+        createRecord({
+          eventPayload: JSON.stringify(invalidEvent)
+        })
+      );
+
+      const report = await repository.verifyChainDetailed();
+
+      expect(report.valid).toBe(false);
+      expect(report.failureCategory).toBe(
+        "INVALID_EVENT_PAYLOAD_STRUCTURE"
+      );
+      expect(report.failedSequence).toBe(1);
+    }
   });
 
   it("classifies HMAC integrity failures", async () => {

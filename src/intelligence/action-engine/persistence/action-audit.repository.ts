@@ -476,6 +476,116 @@ export class ActionAuditRepository {
     };
   }
 
+  private isValidEventPayload(
+    value: unknown
+  ): value is ActionAuditEvent {
+    if (
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value)
+    ) {
+      return false;
+    }
+
+    const event = value as Record<string, unknown>;
+
+    const eventTypes = [
+      "ACTION_DETECTED",
+      "PRIORITY_ASSESSED",
+      "RECOMMENDATION_CREATED",
+      "HUMAN_REVIEW_REQUESTED",
+      "ACTION_APPROVED",
+      "ACTION_STARTED",
+      "ACTION_COMPLETED",
+      "ACTION_DISMISSED",
+      "ACTION_EXPIRED"
+    ];
+
+    const statuses = [
+      "DETECTED",
+      "PENDING_REVIEW",
+      "RECOMMENDED",
+      "APPROVED",
+      "IN_PROGRESS",
+      "COMPLETED",
+      "DISMISSED",
+      "EXPIRED"
+    ];
+
+    const actorTypes = [
+      "SYSTEM",
+      "OPERATOR",
+      "RESIDENT"
+    ];
+
+    const isNonEmptyString = (item: unknown): boolean =>
+      typeof item === "string" && item.trim().length > 0;
+
+    if (
+      !isNonEmptyString(event.eventId) ||
+      !isNonEmptyString(event.actionId) ||
+      !eventTypes.includes(event.eventType as string) ||
+      !actorTypes.includes(event.actorType as string) ||
+      typeof event.occurredAt !== "string" ||
+      !Number.isFinite(Date.parse(event.occurredAt))
+    ) {
+      return false;
+    }
+
+    if (
+      event.previousStatus !== undefined &&
+      !statuses.includes(event.previousStatus as string)
+    ) {
+      return false;
+    }
+
+    if (
+      event.newStatus !== undefined &&
+      !statuses.includes(event.newStatus as string)
+    ) {
+      return false;
+    }
+
+    if (
+      event.actorReference !== undefined &&
+      !isNonEmptyString(event.actorReference)
+    ) {
+      return false;
+    }
+
+    if (
+      event.reason !== undefined &&
+      !isNonEmptyString(event.reason)
+    ) {
+      return false;
+    }
+
+    if (event.metadata !== undefined) {
+      if (
+        !event.metadata ||
+        typeof event.metadata !== "object" ||
+        Array.isArray(event.metadata)
+      ) {
+        return false;
+      }
+
+      const metadata = event.metadata as Record<string, unknown>;
+
+      if (
+        Object.values(metadata).some((item) =>
+          item !== null &&
+          typeof item !== "string" &&
+          typeof item !== "boolean" &&
+          !(typeof item === "number" && Number.isFinite(item))
+        )
+      ) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
   private async verifyRecords(
     records: Awaited<
       ReturnType<PrismaClient["actionAuditEvent"]["findMany"]>
@@ -547,11 +657,7 @@ export class ActionAuditRepository {
         };
       }
 
-      if (
-        !event ||
-        typeof event !== "object" ||
-        Array.isArray(event)
-      ) {
+      if (!this.isValidEventPayload(event)) {
         return {
           valid: false,
           verifiedRecords: index,
@@ -572,27 +678,38 @@ export class ActionAuditRepository {
         occurredAtMatches = false;
       }
 
-      const columnsMatch =
-        event.eventId === record.eventId &&
-        event.actionId === record.actionId &&
-        event.eventType === record.eventType &&
-        event.actorType === record.actorType &&
-        (event.actorReference ?? null) === record.actorId &&
-        (event.previousStatus ?? null) === record.previousStatus &&
-        (event.newStatus ?? null) === record.newStatus &&
-        occurredAtMatches &&
-        (event.reason ?? null) === record.reason &&
-        stableJson(event.metadata ?? null) ===
-          stableJson(record.metadata);
+      const columnChecks = {
+        eventId: event.eventId === record.eventId,
+        actionId: event.actionId === record.actionId,
+        eventType: event.eventType === record.eventType,
+        actorType: event.actorType === record.actorType,
+        actorId:
+          (event.actorReference ?? null) === record.actorId,
+        previousStatus:
+          (event.previousStatus ?? null) === record.previousStatus,
+        newStatus:
+          (event.newStatus ?? null) === record.newStatus,
+        occurredAt: occurredAtMatches,
+        reason: (event.reason ?? null) === record.reason,
+        metadata:
+          stableJson(event.metadata ?? null) ===
+          stableJson(record.metadata)
+      };
 
-      if (!columnsMatch) {
+      const mismatchedColumns = Object.entries(columnChecks)
+        .filter(([, matches]) => !matches)
+        .map(([column]) => column);
+
+      if (mismatchedColumns.length > 0) {
         return {
           valid: false,
           verifiedRecords: index,
           failedSequence: record.sequence,
           failureCategory: "DATABASE_COLUMN_MISMATCH",
           error:
-            "Audit database columns do not match the preserved event payload"
+            `Audit database columns do not match the preserved event payload: ${
+              mismatchedColumns.join(", ")
+            }`
         };
       }
 
