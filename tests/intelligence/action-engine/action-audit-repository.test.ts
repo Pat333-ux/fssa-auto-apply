@@ -246,6 +246,7 @@ describe("ActionAuditRepository.verifyChainDetailed", () => {
     expect(report.failedSequence).toBe(1);
     expect(report.failureCategory).toBe("DATABASE_COLUMN_MISMATCH");
     expect(report.error).toContain("database columns");
+    expect(report.error).toContain("actorId");
   });
 
   it("classifies missing preserved event payloads", async () => {
@@ -375,6 +376,7 @@ describe("ActionAuditRepository.verifyChain", () => {
     expect(result.error).toContain(
       "database columns do not match"
     );
+    expect(result.error).toContain("actorId");
   });
 
   it("detects an altered event type database column", async () => {
@@ -388,6 +390,7 @@ describe("ActionAuditRepository.verifyChain", () => {
     expect(result.error).toContain(
       "database columns do not match"
     );
+    expect(result.error).toContain("eventType");
   });
 
   it("detects altered metadata in the database", async () => {
@@ -406,6 +409,7 @@ describe("ActionAuditRepository.verifyChain", () => {
     expect(result.error).toContain(
       "database columns do not match"
     );
+    expect(result.error).toContain("metadata");
   });
 
   it("rejects malformed event payload JSON", async () => {
