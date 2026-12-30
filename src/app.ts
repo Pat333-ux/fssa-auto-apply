@@ -10,6 +10,8 @@ import type { AppConfig } from "./config.js";
 import { canonicalJson, sha256Prefixed, verifyHmacSignature } from "./crypto.js";
 import { FssaApplicationSchema } from "./schemas/fssaApplication.schema.js";
 import { ActionOrchestrator } from "./intelligence/action-engine/action-orchestrator.js";
+import { ActionAuditRepository } from "./intelligence/action-engine/persistence/action-audit.repository.js";
+import { ActionAuditService } from "./intelligence/action-engine/persistence/action-audit.service.js";
 import { ActionEngineService } from "./intelligence/action-engine/service.js";
 import { createResidentAuthMiddleware } from "./middleware/auth.js";
 import { ResidentIdentityService } from "./services/resident-identity.js";
@@ -659,13 +661,20 @@ export async function buildApp({ prisma, config }: BuildAppOptions): Promise<Fas
       rulesetVersion: config.ACTION_ENGINE_RULESET_VERSION
     });
 
+    const actionAuditRepository = new ActionAuditRepository(prisma, {
+      hmacSecret: config.ACTION_AUDIT_HMAC_SECRET,
+      maxRecordsPerAction: 100
+    });
+    const actionAuditService = new ActionAuditService(actionAuditRepository);
+
     const actionEngine = new ActionEngineService(
       prisma,
       actionOrchestrator,
       {
         hmacSecret: config.ACTION_ENGINE_HMAC_SECRET,
         rulesetVersion: config.ACTION_ENGINE_RULESET_VERSION
-      }
+      },
+      actionAuditService
     );
 
     await registerActionIntelligenceRoutes(

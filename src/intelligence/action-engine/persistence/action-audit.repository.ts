@@ -372,6 +372,23 @@ export class ActionAuditRepository {
         orderBy: { sequence: "asc" }
       });
 
+    const stableJson = (value: unknown): string => {
+      if (Array.isArray(value)) {
+        return `[${value.map(stableJson).join(",")}]`;
+      }
+
+      if (value !== null && typeof value === "object") {
+        const object = value as Record<string, unknown>;
+        const keys = Object.keys(object).sort();
+
+        return `{${keys.map((key) =>
+          `${JSON.stringify(key)}:${stableJson(object[key])}`
+        ).join(",")}}`;
+      }
+
+      return JSON.stringify(value) ?? "undefined";
+    };
+
     let previousHash = "GENESIS";
 
     for (
@@ -398,12 +415,72 @@ export class ActionAuditRepository {
           valid: false,
           verifiedRecords: index,
           failedSequence: record.sequence,
-error:
+          error:
             "Legacy audit record has no preserved event payload; integrity cannot be verified"
         };
       }
 
-      const event = this.mapRecord(record).event;
+      let event: ActionAuditEvent;
+
+      try {
+        event = JSON.parse(
+          record.eventPayload
+        ) as ActionAuditEvent;
+      } catch {
+        return {
+          valid: false,
+          verifiedRecords: index,
+          failedSequence: record.sequence,
+          error: "Audit event payload is not valid JSON"
+        };
+      }
+
+      if (
+        !event ||
+        typeof event !== "object" ||
+        Array.isArray(event)
+      ) {
+        return {
+          valid: false,
+          verifiedRecords: index,
+          failedSequence: record.sequence,
+          error: "Audit event payload has an invalid structure"
+        };
+      }
+
+      let occurredAtMatches = false;
+
+      try {
+        occurredAtMatches =
+          Number.isFinite(Date.parse(event.occurredAt)) &&
+          new Date(event.occurredAt).getTime() ===
+            record.occurredAt.getTime();
+      } catch {
+        occurredAtMatches = false;
+      }
+
+      const columnsMatch =
+        event.eventId === record.eventId &&
+        event.actionId === record.actionId &&
+        event.eventType === record.eventType &&
+        event.actorType === record.actorType &&
+        (event.actorReference ?? null) === record.actorId &&
+        (event.previousStatus ?? null) === record.previousStatus &&
+        (event.newStatus ?? null) === record.newStatus &&
+        occurredAtMatches &&
+        (event.reason ?? null) === record.reason &&
+        stableJson(event.metadata ?? null) ===
+          stableJson(record.metadata);
+
+      if (!columnsMatch) {
+        return {
+          valid: false,
+          verifiedRecords: index,
+          failedSequence: record.sequence,
+          error:
+            "Audit database columns do not match the preserved event payload"
+        };
+      }
 
       const expectedHash = this.createHash(
         event,
@@ -424,6 +501,7 @@ error:
 
       if (
         expected.length !== actual.length ||
+        expected.length === 0 ||
         !timingSafeEqual(expected, actual)
       ) {
         return {

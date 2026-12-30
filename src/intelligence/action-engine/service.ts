@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { Prisma, PrismaClient } from "@prisma/client";
 
 import { ActionOrchestrator } from "./action-orchestrator.js";
+import { ActionAuditService } from "./persistence/action-audit.service.js";
 
 import type {
   ResidentAction,
@@ -73,12 +74,14 @@ const PRIORITY_RANK: Record<string, number> = {
 export class ActionEngineService {
   private readonly db: PrismaClient;
   private readonly orchestrator: ActionOrchestrator;
+  private readonly auditService: ActionAuditService;
   private readonly config: ActionEngineServiceConfig;
 
   constructor(
     db: PrismaClient,
     orchestrator: ActionOrchestrator,
-    config: ActionEngineServiceConfig
+    config: ActionEngineServiceConfig,
+    auditService: ActionAuditService
   ) {
     if (
       !config.hmacSecret ||
@@ -95,6 +98,7 @@ export class ActionEngineService {
 
     this.db = db;
     this.orchestrator = orchestrator;
+    this.auditService = auditService;
     this.config = config;
   }
 
@@ -378,15 +382,13 @@ export class ActionEngineService {
     const principal = request.principal;
 
     if (!principal) {
-      throw new Error(
-        "An authenticated principal is required."
-      );
+      throw new Error("An authenticated principal is required.");
     }
 
     if (
-      !request.actionId ||
-      !request.residentId ||
-      !request.idempotencyKey ||
+      !request.actionId?.trim() ||
+      !request.residentId?.trim() ||
+      !request.idempotencyKey?.trim() ||
       request.idempotencyKey.length < 8
     ) {
       throw new Error("The transition request is invalid.");
@@ -402,9 +404,7 @@ export class ActionEngineService {
       principal.role === "RESIDENT" &&
       !principal.residentIds.includes(request.residentId)
     ) {
-      throw new Error(
-        "Resident ownership verification failed."
-      );
+      throw new Error("Resident ownership verification failed.");
     }
 
     if (
@@ -420,77 +420,240 @@ export class ActionEngineService {
       request.nextStatus === "DISMISSED" &&
       !request.reason?.trim()
     ) {
-      throw new Error(
-        "A reason is required to dismiss an action."
-      );
+      throw new Error("A reason is required to dismiss an action.");
     }
 
-    const record = await this.db.residentAction.findFirst({
-      where: {
+    const transitionId = this.digest(
+      JSON.stringify({
         actionId: request.actionId,
-        residentReference: request.residentId
-      }
-    });
-
-    if (!record) {
-      throw new Error("Resident action not found.");
-    }
-
-    const action = {
-      ...record,
-      source: record.source,
-      deadline: record.deadline ?? undefined
-    } as unknown as ResidentAction;
-
-    const actorType =
-      principal.role === "ADMIN"
-        ? "OPERATOR"
-        : "RESIDENT";
-
-    const transition = this.orchestrator.transition(
-      action,
-      request.nextStatus as ActionStatus,
-      actorType,
-      principal.sub,
-      request.reason
+        residentId: request.residentId,
+        idempotencyKey: request.idempotencyKey
+      })
     );
 
-    if (!transition.success) {
-      throw new Error(
-        transition.error ?? "Action transition rejected."
-      );
+    const actorType =
+      principal.role === "ADMIN" ? "OPERATOR" : "RESIDENT";
+
+    const replayExisting = async () => {
+      const existing =
+        await this.db.actionLifecycleTransition.findUnique({
+          where: { transitionId }
+        });
+
+      if (!existing) {
+        return null;
+      }
+
+      const matches =
+        existing.actionId === request.actionId &&
+        existing.toStatus === request.nextStatus &&
+        existing.actorType === actorType &&
+        existing.actorId === principal.sub &&
+        existing.reason === (request.reason ?? null);
+
+      if (!matches) {
+        throw new Error(
+          "Idempotency key has already been used for a different transition."
+        );
+      }
+
+      const currentAction = await this.db.residentAction.findFirst({
+        where: {
+          actionId: request.actionId,
+          residentReference: request.residentId
+        }
+      });
+
+      if (!currentAction) {
+        throw new Error("Resident action not found.");
+      }
+
+      return {
+        success: true,
+        action: currentAction,
+        message: "Action transition already recorded.",
+        replayed: true
+      };
+    };
+
+    const replay = await replayExisting();
+
+    if (replay) {
+      return replay;
     }
 
-    const now = new Date();
+    const maxRetries = 3;
 
-    const updated = await this.db.residentAction.update({
-      where: {
-        actionId: request.actionId
-      },
-      data: {
-        status: request.nextStatus,
-        updatedAt: now,
-        ...(request.nextStatus === "COMPLETED"
-          ? { completedAt: now }
-          : {}),
-        ...(request.nextStatus === "DISMISSED"
-          ? { dismissedAt: now }
-          : {})
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const updated = await this.db.$transaction(
+          async (transaction) => {
+            const existing =
+              await transaction.actionLifecycleTransition.findUnique({
+                where: { transitionId }
+              });
+
+            if (existing) {
+              const matches =
+                existing.actionId === request.actionId &&
+                existing.toStatus === request.nextStatus &&
+                existing.actorType === actorType &&
+                existing.actorId === principal.sub &&
+                existing.reason === (request.reason ?? null);
+
+              if (!matches) {
+                throw new Error(
+                  "Idempotency key has already been used for a different transition."
+                );
+              }
+
+              const currentAction =
+                await transaction.residentAction.findFirst({
+                  where: {
+                    actionId: request.actionId,
+                    residentReference: request.residentId
+                  }
+                });
+
+              if (!currentAction) {
+                throw new Error("Resident action not found.");
+              }
+
+              return {
+                action: currentAction,
+                replayed: true
+              };
+            }
+
+            const record =
+              await transaction.residentAction.findFirst({
+                where: {
+                  actionId: request.actionId,
+                  residentReference: request.residentId
+                }
+              });
+
+            if (!record) {
+              throw new Error("Resident action not found.");
+            }
+
+            const action = {
+              ...record,
+              source: record.source,
+              deadline: record.deadline ?? undefined
+            } as unknown as ResidentAction;
+
+            const now = new Date();
+
+            const transition = this.orchestrator.previewTransition(
+              action,
+              request.nextStatus as ActionStatus,
+              actorType,
+              principal.sub,
+              request.reason,
+              now
+            );
+
+            if (!transition.success || !transition.auditEvent) {
+              throw new Error(
+                transition.error ?? "Action transition rejected."
+              );
+            }
+
+            const auditEvent = {
+              ...transition.auditEvent,
+              eventId: `action-transition-${transitionId}`
+            };
+
+            const updatedAction =
+              await transaction.residentAction.update({
+                where: { actionId: request.actionId },
+                data: {
+                  status: request.nextStatus,
+                  updatedAt: now,
+                  ...(request.nextStatus === "COMPLETED"
+                    ? { completedAt: now }
+                    : {}),
+                  ...(request.nextStatus === "DISMISSED"
+                    ? { dismissedAt: now }
+                    : {})
+                }
+              });
+
+            await transaction.actionLifecycleTransition.create({
+              data: {
+                transitionId,
+                actionId: request.actionId,
+                fromStatus: action.status,
+                toStatus: request.nextStatus,
+                actorType,
+                actorId: principal.sub,
+                reason: request.reason ?? null,
+                metadata: {
+                  idempotencyDigest: this.digest(
+                    request.idempotencyKey
+                  )
+                },
+                occurredAt: now
+              }
+            });
+
+            await this.auditService.recordInTransaction(
+              transaction,
+              auditEvent,
+              now
+            );
+
+            return {
+              action: updatedAction,
+              replayed: false
+            };
+          },
+          {
+            isolationLevel: Prisma.TransactionIsolationLevel.Serializable
+          }
+        );
+
+        return {
+          success: true,
+          action: updated.action,
+          message: updated.replayed
+            ? "Action transition already recorded."
+            : "Action status updated.",
+          replayed: updated.replayed
+        };
+      } catch (error) {
+        const code =
+          error instanceof Prisma.PrismaClientKnownRequestError
+            ? error.code
+            : undefined;
+
+        if (code === "P2034" && attempt < maxRetries) {
+          continue;
+        }
+
+        if (code === "P2002") {
+          const duplicate = await replayExisting();
+
+          if (duplicate) {
+            return duplicate;
+          }
+        }
+
+        throw error;
       }
-    });
+    }
 
-    return {
-      success: true,
-      action: updated,
-      message: "Action status updated."
-    };
+    throw new Error(
+      "Action transition failed after transaction retries."
+    );
   }
 
   /**
-   * Verify the orchestrator's audit chain.
+   * Verify the persistent database-backed audit chain.
    */
-  verifyAuditChain(): ReturnType<ActionOrchestrator["verifyAuditChain"]> {
-    return this.orchestrator.verifyAuditChain();
+  verifyAuditChain() {
+    return this.auditService.verifyIntegrity();
   }
 
   private validateMetadata(metadata: {
