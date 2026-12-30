@@ -35,6 +35,7 @@ export type AuditVerificationFailureCategory =
   | "INVALID_EVENT_PAYLOAD_STRUCTURE"
   | "DATABASE_COLUMN_MISMATCH"
   | "HMAC_INTEGRITY_FAILURE"
+  | "DATABASE_READ_FAILURE"
   | "UNKNOWN";
 
 export interface AuditVerificationReport {
@@ -408,10 +409,22 @@ export class ActionAuditRepository {
   async verifyChainDetailed(): Promise<AuditVerificationReport> {
     const verifiedAt = new Date().toISOString();
 
-    const records =
-      await this.prisma.actionAuditEvent.findMany({
+    let records: Awaited<ReturnType<PrismaClient["actionAuditEvent"]["findMany"]>>;
+
+    try {
+      records = await this.prisma.actionAuditEvent.findMany({
         orderBy: { sequence: "asc" }
       });
+    } catch {
+      return {
+        valid: false,
+        totalRecords: 0,
+        verifiedRecords: 0,
+        failureCategory: "DATABASE_READ_FAILURE",
+        error: "Unable to retrieve audit records for integrity verification",
+        verifiedAt
+      };
+    }
 
     const result = await this.verifyRecords(records);
 

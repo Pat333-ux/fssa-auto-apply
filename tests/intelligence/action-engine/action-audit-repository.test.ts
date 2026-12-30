@@ -103,6 +103,81 @@ describe("ActionAuditRepository.verifyChainDetailed", () => {
     expect(Number.isFinite(Date.parse(report.verifiedAt))).toBe(true);
   });
 
+  it("accepts an empty audit chain", async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const prisma = {
+      actionAuditEvent: { findMany }
+    } as unknown as PrismaClient;
+
+    const repository = new ActionAuditRepository(prisma, {
+      hmacSecret: SECRET,
+      maxRecordsPerAction: 100
+    });
+
+    const report = await repository.verifyChainDetailed();
+
+    expect(report.valid).toBe(true);
+    expect(report.totalRecords).toBe(0);
+    expect(report.verifiedRecords).toBe(0);
+    expect(report.failureCategory).toBeUndefined();
+    expect(findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports database read failures", async () => {
+    const findMany = vi.fn().mockRejectedValue(
+      new Error("Simulated database failure")
+    );
+    const prisma = {
+      actionAuditEvent: { findMany }
+    } as unknown as PrismaClient;
+
+    const repository = new ActionAuditRepository(prisma, {
+      hmacSecret: SECRET,
+      maxRecordsPerAction: 100
+    });
+
+    const report = await repository.verifyChainDetailed();
+
+    expect(report.valid).toBe(false);
+    expect(report.totalRecords).toBe(0);
+    expect(report.verifiedRecords).toBe(0);
+    expect(report.failureCategory).toBe("DATABASE_READ_FAILURE");
+    expect(report.error).toContain("Unable to retrieve audit records");
+    expect(report.error).not.toContain("Simulated database failure");
+    expect(findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("distinguishes an empty chain from a database outage", async () => {
+    const findMany = vi.fn()
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error("Database unavailable"));
+
+    const prisma = {
+      actionAuditEvent: { findMany }
+    } as unknown as PrismaClient;
+
+    const repository = new ActionAuditRepository(prisma, {
+      hmacSecret: SECRET,
+      maxRecordsPerAction: 100
+    });
+
+    const empty = await repository.verifyChainDetailed();
+    const unavailable = await repository.verifyChainDetailed();
+
+    expect(empty.valid).toBe(true);
+    expect(empty.totalRecords).toBe(0);
+    expect(empty.verifiedRecords).toBe(0);
+
+    expect(unavailable.valid).toBe(false);
+    expect(unavailable.failureCategory).toBe("DATABASE_READ_FAILURE");
+    expect(unavailable.verifiedRecords).toBe(0);
+    expect(unavailable.error).toBe(
+      "Unable to retrieve audit records for integrity verification"
+    );
+
+    expect(findMany).toHaveBeenCalledTimes(2);
+  });
+
   it("classifies database column tampering", async () => {
     const repository = createRepository(
       createRecord({ actorId: "tampered-actor" })
@@ -171,6 +246,27 @@ describe("ActionAuditRepository.verifyChainDetailed", () => {
 });
 
 describe("ActionAuditRepository.verifyChain", () => {
+  it("preserves database read error propagation", async () => {
+    const databaseError = new Error(
+      "Simulated legacy database failure"
+    );
+
+    const prisma = {
+      actionAuditEvent: {
+        findMany: vi.fn().mockRejectedValue(databaseError)
+      }
+    } as unknown as PrismaClient;
+
+    const repository = new ActionAuditRepository(prisma, {
+      hmacSecret: SECRET,
+      maxRecordsPerAction: 100
+    });
+
+    await expect(repository.verifyChain()).rejects.toBe(
+      databaseError
+    );
+  });
+
   it("accepts an untampered audit record", async () => {
     const repository = createRepository(createRecord());
 
