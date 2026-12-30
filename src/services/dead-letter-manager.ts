@@ -183,6 +183,27 @@ export interface DeadLetterRepository {
     },
   ): Promise<DeadLetterRecord[]>;
 
+  /**
+   * Persists an audit event using the current repository transaction.
+   * Production repositories implement this to guarantee atomic audit history.
+   */
+  appendAuditEvent?(event: DeadLetterEvent): Promise<void>;
+
+  /**
+   * Persists a retry delivery intent in the current transaction.
+   * Queue publication is handled separately by an outbox dispatcher.
+   */
+  enqueueRetry?(input: {
+    deadLetterId: string;
+    attemptCount: number;
+    jobId: string;
+    queueName: string;
+    jobType: string;
+    payloadReference: string;
+    runAt: string;
+    idempotencyKey: string;
+  }): Promise<void>;
+
   transaction<T>(
     operation: (repository: DeadLetterRepository) => Promise<T>,
   ): Promise<T>;
@@ -290,7 +311,7 @@ export class DeadLetterManager {
     await this.repository.transaction(async (repository) => {
       await repository.create(record);
 
-      await this.audit.append({
+      await this.appendAudit(repository, {
         eventId: this.createId(),
         deadLetterId: record.deadLetterId,
         eventType: "DEAD_LETTER_CREATED",
@@ -359,7 +380,7 @@ export class DeadLetterManager {
         );
       }
 
-      await this.audit.append({
+      await this.appendAudit(repository, {
         eventId: this.createId(),
         deadLetterId: id,
         eventType: "DEAD_LETTER_RETRY_SCHEDULED",
@@ -426,16 +447,26 @@ export class DeadLetterManager {
         );
       }
 
-      await this.queue.scheduleRetry({
+      const retryIntent = {
+        deadLetterId: current.deadLetterId,
+        attemptCount: updated.attemptCount,
         jobId: current.jobId,
         queueName: current.queueName,
         jobType: current.jobType,
         payloadReference: current.payloadReference,
         runAt: this.now().toISOString(),
         idempotencyKey: `${current.deadLetterId}:${updated.attemptCount}`,
-      });
+      };
 
-      await this.audit.append({
+      if (repository.enqueueRetry) {
+        await repository.enqueueRetry(retryIntent);
+      } else {
+        // Compatibility path for existing in-memory adapters.
+        // Production repositories persist this intent transactionally.
+        await this.queue.scheduleRetry(retryIntent);
+      }
+
+      await this.appendAudit(repository, {
         eventId: this.createId(),
         deadLetterId: id,
         eventType: "DEAD_LETTER_RETRY_STARTED",
@@ -573,7 +604,7 @@ export class DeadLetterManager {
         );
       }
 
-      await this.audit.append({
+      await this.appendAudit(repository, {
         eventId: this.createId(),
         deadLetterId: id,
         eventType,
@@ -588,6 +619,19 @@ export class DeadLetterManager {
 
       return updated;
     });
+  }
+
+  private async appendAudit(
+    repository: DeadLetterRepository,
+    event: DeadLetterEvent,
+  ): Promise<void> {
+    if (repository.appendAuditEvent) {
+      await repository.appendAuditEvent(event);
+      return;
+    }
+
+    // Compatibility path for existing in-memory adapters.
+    await this.audit.append(event);
   }
 
   private assertAccess(

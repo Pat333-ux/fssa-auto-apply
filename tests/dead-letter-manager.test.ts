@@ -7,6 +7,7 @@ import {
 
 import type {
   DeadLetterRecord,
+  DeadLetterEvent,
   DeadLetterActor,
   DeadLetterRepository,
   DeadLetterAuditWriter,
@@ -135,6 +136,34 @@ function createRepository(
   return { repository, records };
 }
 
+function createDurableRepository(base: DeadLetterRepository) {
+  type RetryIntent = Parameters<
+    NonNullable<DeadLetterRepository["enqueueRetry"]>
+  >[0];
+
+  const auditEvents = vi.fn(
+    async (_event: DeadLetterEvent) => undefined,
+  );
+  const retryIntents = vi.fn(
+    async (_input: RetryIntent) => undefined,
+  );
+
+  let repository: DeadLetterRepository;
+
+  repository = {
+    findById: (id) => base.findById(id),
+    create: (record) => base.create(record),
+    update: (id, expectedVersion, record) =>
+      base.update(id, expectedVersion, record),
+    list: (options) => base.list(options),
+    appendAuditEvent: auditEvents,
+    enqueueRetry: retryIntents,
+    transaction: vi.fn(async (operation) => operation(repository)),
+  };
+
+  return { repository, auditEvents, retryIntents };
+}
+
 function createAuditWriter(): DeadLetterAuditWriter {
   return {
     append: vi.fn(async () => undefined),
@@ -182,6 +211,25 @@ const quarantineInput = {
 };
 
 describe("DeadLetterManager", () => {
+  it("writes quarantine audit events through the durable transaction repository", async () => {
+    const { repository: baseRepository } = createRepository();
+    const durable = createDurableRepository(baseRepository);
+    const audit = createAuditWriter();
+    const { service, queue } = createService(durable.repository, audit);
+
+    const result = await service.quarantine(quarantineInput, systemActor);
+
+    expect(result.status).toBe("QUARANTINED");
+    expect(durable.auditEvents).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: "DEAD_LETTER_CREATED",
+        deadLetterId: result.deadLetterId,
+      }),
+    );
+    expect(audit.append).not.toHaveBeenCalled();
+    expect(queue.scheduleRetry).not.toHaveBeenCalled();
+  });
+
   it("quarantines a failed job and records its creation audit event", async () => {
     const { repository } = createRepository();
     const audit = createAuditWriter();
@@ -332,6 +380,54 @@ describe("DeadLetterManager", () => {
         deadLetterId: record.deadLetterId,
       }),
     );
+  });
+
+  it("persists retry intent and audit through the durable transaction repository", async () => {
+    const record = createDeadLetter({
+      status: "RETRY_SCHEDULED",
+      nextRetryAt: "2026-12-24T11:59:00.000Z",
+    });
+
+    const { repository: baseRepository } = createRepository([record]);
+    const durable = createDurableRepository(baseRepository);
+    const audit = createAuditWriter();
+    const queue = createQueueAdapter();
+
+    const { service } = createService(
+      durable.repository,
+      audit,
+      queue,
+    );
+
+    const result = await service.startRetry(
+      record.deadLetterId,
+      systemActor,
+      record.version,
+    );
+
+    expect(result.status).toBe("RETRYING");
+    expect(result.attemptCount).toBe(4);
+
+    expect(durable.retryIntents).toHaveBeenCalledWith({
+      deadLetterId: record.deadLetterId,
+      attemptCount: 4,
+      jobId: record.jobId,
+      queueName: record.queueName,
+      jobType: record.jobType,
+      payloadReference: record.payloadReference,
+      runAt: NOW_ISO,
+      idempotencyKey: `${record.deadLetterId}:4`,
+    });
+
+    expect(durable.auditEvents).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: "DEAD_LETTER_RETRY_STARTED",
+        deadLetterId: record.deadLetterId,
+      }),
+    );
+
+    expect(queue.scheduleRetry).not.toHaveBeenCalled();
+    expect(audit.append).not.toHaveBeenCalled();
   });
 
   it("rejects a retry that has not reached its scheduled time", async () => {

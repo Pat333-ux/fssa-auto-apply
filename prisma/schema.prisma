@@ -434,3 +434,136 @@ model ResidentIdentityAuditEvent {
   @@index([action, occurredAt])
   @@map("resident_identity_audit_events")
 }
+
+// PHASE 10 — DURABLE DEAD-LETTER PERSISTENCE
+
+enum DeadLetterStatus {
+  QUARANTINED
+  RETRY_SCHEDULED
+  RETRYING
+  RESOLVED
+  DISCARDED
+
+  @@map("dead_letter_status")
+}
+
+enum DeadLetterFailureCategory {
+  VALIDATION
+  AUTHORIZATION
+  DEPENDENCY_UNAVAILABLE
+  TIMEOUT
+  RATE_LIMIT
+  DATABASE
+  INTEGRATION
+  UNKNOWN
+
+  @@map("dead_letter_failure_category")
+}
+
+enum DeadLetterAuditEventType {
+  DEAD_LETTER_CREATED
+  DEAD_LETTER_RETRY_SCHEDULED
+  DEAD_LETTER_RETRY_STARTED
+  DEAD_LETTER_RESOLVED
+  DEAD_LETTER_DISCARDED
+
+  @@map("dead_letter_audit_event_type")
+}
+
+enum DeadLetterActorRole {
+  system
+  case_worker
+  agency_worker
+  agency_admin
+  oversight
+  platform_admin
+
+  @@map("dead_letter_actor_role")
+}
+
+enum DeadLetterRetryDeliveryStatus {
+  PENDING
+  PROCESSING
+  DELIVERED
+  FAILED
+
+  @@map("dead_letter_retry_delivery_status")
+}
+
+model DeadLetterRecord {
+  deadLetterId     String                    @id @map("dead_letter_id")
+  jobId            String                    @map("job_id")
+  queueName        String                    @map("queue_name")
+  jobType          String                    @map("job_type")
+  residentId       String?                   @map("resident_id")
+  payloadReference String                    @map("payload_reference")
+  status           DeadLetterStatus
+  failureCategory  DeadLetterFailureCategory @map("failure_category")
+  failureCode      String                    @map("failure_code")
+  failureMessage   String                    @map("failure_message") @db.Text
+  attemptCount     Int                       @map("attempt_count")
+  maximumAttempts  Int                       @map("maximum_attempts")
+  firstFailedAt    DateTime                  @map("first_failed_at")
+  lastFailedAt     DateTime                  @map("last_failed_at")
+  nextRetryAt      DateTime?                 @map("next_retry_at")
+  resolvedAt       DateTime?                 @map("resolved_at")
+  resolvedBy       String?                   @map("resolved_by")
+  resolutionNote   String?                   @map("resolution_note") @db.Text
+  version          Int
+
+  auditEvents     DeadLetterAuditEvent[]
+  retryDeliveries DeadLetterRetryOutbox[]
+
+  @@index([status, nextRetryAt])
+  @@index([queueName, status])
+  @@index([jobId])
+  @@index([residentId, status])
+  @@map("dead_letter_records")
+}
+
+model DeadLetterAuditEvent {
+  eventId      String                   @id @map("event_id")
+  deadLetterId String                   @map("dead_letter_id")
+  eventType    DeadLetterAuditEventType @map("event_type")
+  actorId      String                   @map("actor_id")
+  actorRole    DeadLetterActorRole      @map("actor_role")
+  occurredAt   DateTime                 @map("occurred_at")
+  details      Json
+  createdAt    DateTime                 @default(now()) @map("created_at")
+
+  deadLetter DeadLetterRecord @relation(fields: [deadLetterId], references: [deadLetterId], onDelete: Restrict)
+
+  @@index([deadLetterId, occurredAt])
+  @@index([eventType, occurredAt])
+  @@index([actorId, occurredAt])
+  @@map("dead_letter_audit_events")
+}
+
+model DeadLetterRetryOutbox {
+  id               String                        @id @default(uuid())
+  deadLetterId     String                        @map("dead_letter_id")
+  attemptCount     Int                           @map("attempt_count")
+  jobId            String                        @map("job_id")
+  queueName        String                        @map("queue_name")
+  jobType          String                        @map("job_type")
+  payloadReference String                        @map("payload_reference")
+  runAt            DateTime                      @map("run_at")
+  idempotencyKey   String                        @unique @map("idempotency_key")
+  status           DeadLetterRetryDeliveryStatus @default(PENDING)
+  claimToken       String?                       @map("claim_token")
+  claimedAt        DateTime?                     @map("claimed_at")
+  attempts         Int                           @default(0)
+  nextAttemptAt    DateTime                      @default(now()) @map("next_attempt_at")
+  lastError        String?                       @map("last_error") @db.Text
+  deliveredAt      DateTime?                     @map("delivered_at")
+  createdAt        DateTime                      @default(now()) @map("created_at")
+  updatedAt        DateTime                      @updatedAt @map("updated_at")
+
+  deadLetter DeadLetterRecord @relation(fields: [deadLetterId], references: [deadLetterId], onDelete: Restrict)
+
+  @@unique([deadLetterId, attemptCount])
+  @@index([status, nextAttemptAt])
+  @@index([status, claimedAt])
+  @@index([deadLetterId, createdAt])
+  @@map("dead_letter_retry_outbox")
+}
