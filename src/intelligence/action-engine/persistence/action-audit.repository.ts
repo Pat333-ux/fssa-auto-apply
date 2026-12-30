@@ -58,7 +58,7 @@ export class ActionAuditRepository {
     this.config = {
       ...config,
       maxTransactionRetries:
-        config.maxTransactionRetries ?? 3
+        config.maxTransactionRetries ?? 8
     };
   }
 
@@ -311,6 +311,14 @@ export class ActionAuditRepository {
         if (!retryable || attempt === maxRetries) {
           throw error;
         }
+
+        await new Promise((resolve) =>
+          setTimeout(
+            resolve,
+            Math.min(50 * 2 ** attempt, 1000) +
+              Math.floor(Math.random() * 100)
+          )
+        );
       }
     }
 
