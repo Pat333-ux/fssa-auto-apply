@@ -28,6 +28,38 @@ export interface ActionAuditRepositoryConfig {
   maxTransactionRetries?: number;
 }
 
+export type AuditVerificationFailureCategory =
+  | "SEQUENCE_OR_LINKAGE"
+  | "MISSING_EVENT_PAYLOAD"
+  | "INVALID_EVENT_PAYLOAD_JSON"
+  | "INVALID_EVENT_PAYLOAD_STRUCTURE"
+  | "DATABASE_COLUMN_MISMATCH"
+  | "HMAC_INTEGRITY_FAILURE"
+  | "UNKNOWN";
+
+export interface AuditVerificationReport {
+  valid: boolean;
+  totalRecords: number;
+  verifiedRecords: number;
+  failedSequence?: number;
+  failureCategory?: AuditVerificationFailureCategory;
+  error?: string;
+  verifiedAt: string;
+}
+
+type AuditVerificationResult =
+  | {
+      valid: true;
+      verifiedRecords: number;
+    }
+  | {
+      valid: false;
+      verifiedRecords: number;
+      failedSequence: number;
+      failureCategory: AuditVerificationFailureCategory;
+      error: string;
+    };
+
 export class ActionAuditRepository {
   private readonly prisma: PrismaClient;
   private readonly config: ActionAuditRepositoryConfig;
@@ -369,6 +401,40 @@ export class ActionAuditRepository {
       : undefined;
   }
 
+  /**
+   * Generate a structured integrity report without changing
+   * the existing verifyChain() response contract.
+   */
+  async verifyChainDetailed(): Promise<AuditVerificationReport> {
+    const verifiedAt = new Date().toISOString();
+
+    const records =
+      await this.prisma.actionAuditEvent.findMany({
+        orderBy: { sequence: "asc" }
+      });
+
+    const result = await this.verifyRecords(records);
+
+    if (result.valid) {
+      return {
+        valid: true,
+        totalRecords: records.length,
+        verifiedRecords: result.verifiedRecords,
+        verifiedAt
+      };
+    }
+
+    return {
+      valid: false,
+      totalRecords: records.length,
+      verifiedRecords: result.verifiedRecords,
+      failedSequence: result.failedSequence,
+      failureCategory: result.failureCategory,
+      error: result.error,
+      verifiedAt
+    };
+  }
+
   async verifyChain(): Promise<{
     valid: boolean;
     verifiedRecords: number;
@@ -380,6 +446,28 @@ export class ActionAuditRepository {
         orderBy: { sequence: "asc" }
       });
 
+    const result = await this.verifyRecords(records);
+
+    if (result.valid) {
+      return {
+        valid: true,
+        verifiedRecords: result.verifiedRecords
+      };
+    }
+
+    return {
+      valid: false,
+      verifiedRecords: result.verifiedRecords,
+      failedSequence: result.failedSequence,
+      error: result.error
+    };
+  }
+
+  private async verifyRecords(
+    records: Awaited<
+      ReturnType<PrismaClient["actionAuditEvent"]["findMany"]>
+    >
+  ): Promise<AuditVerificationResult> {
     const stableJson = (value: unknown): string => {
       if (Array.isArray(value)) {
         return `[${value.map(stableJson).join(",")}]`;
@@ -414,6 +502,7 @@ export class ActionAuditRepository {
           valid: false,
           verifiedRecords: index,
           failedSequence: record.sequence,
+          failureCategory: "SEQUENCE_OR_LINKAGE",
           error: "Audit sequence or hash linkage mismatch"
         };
       }
@@ -423,6 +512,7 @@ export class ActionAuditRepository {
           valid: false,
           verifiedRecords: index,
           failedSequence: record.sequence,
+          failureCategory: "MISSING_EVENT_PAYLOAD",
           error:
             "Legacy audit record has no preserved event payload; integrity cannot be verified"
         };
@@ -439,6 +529,7 @@ export class ActionAuditRepository {
           valid: false,
           verifiedRecords: index,
           failedSequence: record.sequence,
+          failureCategory: "INVALID_EVENT_PAYLOAD_JSON",
           error: "Audit event payload is not valid JSON"
         };
       }
@@ -452,6 +543,7 @@ export class ActionAuditRepository {
           valid: false,
           verifiedRecords: index,
           failedSequence: record.sequence,
+          failureCategory: "INVALID_EVENT_PAYLOAD_STRUCTURE",
           error: "Audit event payload has an invalid structure"
         };
       }
@@ -485,6 +577,7 @@ export class ActionAuditRepository {
           valid: false,
           verifiedRecords: index,
           failedSequence: record.sequence,
+          failureCategory: "DATABASE_COLUMN_MISMATCH",
           error:
             "Audit database columns do not match the preserved event payload"
         };
@@ -516,6 +609,7 @@ export class ActionAuditRepository {
           valid: false,
           verifiedRecords: index,
           failedSequence: record.sequence,
+          failureCategory: "HMAC_INTEGRITY_FAILURE",
           error:
             "Audit record integrity verification failed"
         };

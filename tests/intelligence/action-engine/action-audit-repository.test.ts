@@ -76,6 +76,100 @@ function createRepository(record: ReturnType<typeof createRecord>) {
   });
 }
 
+describe("ActionAuditRepository.verifyChainDetailed", () => {
+  it("returns a successful structured verification report", async () => {
+    const findMany = vi.fn().mockResolvedValue([
+      createRecord()
+    ]);
+
+    const prisma = {
+      actionAuditEvent: { findMany }
+    } as unknown as PrismaClient;
+
+    const repository = new ActionAuditRepository(prisma, {
+      hmacSecret: SECRET,
+      maxRecordsPerAction: 100
+    });
+
+    const report = await repository.verifyChainDetailed();
+
+    expect(report.valid).toBe(true);
+    expect(report.totalRecords).toBe(1);
+    expect(findMany).toHaveBeenCalledTimes(1);
+    expect(report.verifiedRecords).toBe(1);
+    expect(report.failedSequence).toBeUndefined();
+    expect(report.failureCategory).toBeUndefined();
+    expect(report.error).toBeUndefined();
+    expect(Number.isFinite(Date.parse(report.verifiedAt))).toBe(true);
+  });
+
+  it("classifies database column tampering", async () => {
+    const repository = createRepository(
+      createRecord({ actorId: "tampered-actor" })
+    );
+
+    const report = await repository.verifyChainDetailed();
+
+    expect(report.valid).toBe(false);
+    expect(report.totalRecords).toBe(1);
+    expect(report.verifiedRecords).toBe(0);
+    expect(report.failedSequence).toBe(1);
+    expect(report.failureCategory).toBe("DATABASE_COLUMN_MISMATCH");
+    expect(report.error).toContain("database columns");
+  });
+
+  it("classifies missing preserved event payloads", async () => {
+    const repository = createRepository(
+      createRecord({ eventPayload: null })
+    );
+    const report = await repository.verifyChainDetailed();
+    expect(report.failureCategory).toBe("MISSING_EVENT_PAYLOAD");
+    expect(report.failedSequence).toBe(1);
+  });
+
+  it("classifies sequence and hash-linkage failures", async () => {
+    const repository = createRepository(
+      createRecord({ sequence: 2 })
+    );
+    const report = await repository.verifyChainDetailed();
+    expect(report.failureCategory).toBe("SEQUENCE_OR_LINKAGE");
+    expect(report.failedSequence).toBe(2);
+  });
+
+  it("classifies invalid event payload structures", async () => {
+    const repository = createRepository(
+      createRecord({ eventPayload: JSON.stringify([]) })
+    );
+    const report = await repository.verifyChainDetailed();
+    expect(report.failureCategory).toBe(
+      "INVALID_EVENT_PAYLOAD_STRUCTURE"
+    );
+  });
+
+  it("classifies HMAC integrity failures", async () => {
+    const repository = createRepository(
+      createRecord({ hash: "0".repeat(64) })
+    );
+    const report = await repository.verifyChainDetailed();
+    expect(report.failureCategory).toBe("HMAC_INTEGRITY_FAILURE");
+    expect(report.failedSequence).toBe(1);
+  });
+
+  it("classifies malformed preserved event payloads", async () => {
+    const repository = createRepository(
+      createRecord({ eventPayload: "{invalid-json" })
+    );
+
+    const report = await repository.verifyChainDetailed();
+
+    expect(report.valid).toBe(false);
+    expect(report.failureCategory).toBe(
+      "INVALID_EVENT_PAYLOAD_JSON"
+    );
+    expect(report.failedSequence).toBe(1);
+  });
+});
+
 describe("ActionAuditRepository.verifyChain", () => {
   it("accepts an untampered audit record", async () => {
     const repository = createRepository(createRecord());
