@@ -152,6 +152,33 @@ export async function runDeadlineScanPass(db: PrismaClient, now = new Date()) {
   };
 }
 
+
+export interface FssaWorkerJob {
+  name: string;
+}
+
+export interface FssaWorkerDependencies {
+  runDeadlineScan: () => Promise<unknown>;
+  verifyAuditIntegrity: () => Promise<unknown>;
+}
+
+export function createFssaWorkerProcessor(
+  dependencies: FssaWorkerDependencies
+) {
+  return async (job: FssaWorkerJob): Promise<unknown> => {
+    switch (job.name) {
+      case "scan-deadlines":
+        return dependencies.runDeadlineScan();
+
+      case "verify-audit-integrity":
+        return dependencies.verifyAuditIntegrity();
+
+      default:
+        throw new Error(`Unsupported FSSA worker job: ${job.name}`);
+    }
+  };
+}
+
 async function main() {
   const config = loadConfig();
   const connection = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
@@ -237,12 +264,9 @@ async function main() {
 
     worker = new Worker(
       FSSA_SCANNER_QUEUE,
-      async (job) => {
-        if (job.name === "scan-deadlines") {
-          return runDeadlineScanPass(prisma);
-        }
-
-        if (job.name === "verify-audit-integrity") {
+      createFssaWorkerProcessor({
+        runDeadlineScan: () => runDeadlineScanPass(prisma),
+        verifyAuditIntegrity: async () => {
           const result = await auditMonitor.run();
           latestAuditIntegrity = result;
 
@@ -256,9 +280,7 @@ async function main() {
 
           return result;
         }
-
-        throw new Error(`Unsupported FSSA worker job: ${job.name}`);
-      },
+      }),
       { connection, concurrency: 1 }
     );
     worker.on("error", (error) => console.error("FSSA worker error:", error));
