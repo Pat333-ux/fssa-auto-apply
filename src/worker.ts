@@ -198,16 +198,153 @@ export interface FssaWorkerDependencies {
   verifyAuditIntegrity: () => Promise<unknown>;
 }
 
+export type FssaWorkerJobName =
+  | "scan-deadlines"
+  | "verify-audit-integrity";
+
+export interface WorkerJobExecutionState {
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  consecutiveFailures: number;
+  totalSuccesses: number;
+  totalFailures: number;
+  lastError: string | null;
+}
+
+export type WorkerExecutionSnapshot = Record<
+  FssaWorkerJobName,
+  WorkerJobExecutionState
+>;
+
+function createInitialJobState(): WorkerJobExecutionState {
+  return {
+    lastAttemptAt: null,
+    lastSuccessAt: null,
+    consecutiveFailures: 0,
+    totalSuccesses: 0,
+    totalFailures: 0,
+    lastError: null
+  };
+}
+
+export class WorkerExecutionTracker {
+  private readonly states: WorkerExecutionSnapshot = {
+    "scan-deadlines": createInitialJobState(),
+    "verify-audit-integrity": createInitialJobState()
+  };
+
+  constructor(private readonly clock: () => Date = () => new Date()) {}
+
+  async run<T>(
+    jobName: FssaWorkerJobName,
+    operation: () => Promise<T>
+  ): Promise<T> {
+    const state = this.states[jobName];
+    state.lastAttemptAt = this.clock().toISOString();
+
+    try {
+      const result = await operation();
+
+      state.lastSuccessAt = this.clock().toISOString();
+      state.consecutiveFailures = 0;
+      state.totalSuccesses += 1;
+      state.lastError = null;
+
+      return result;
+    } catch (error) {
+      state.consecutiveFailures += 1;
+      state.totalFailures += 1;
+      state.lastError = "Job execution failed";
+
+      // Preserve the original error for BullMQ retry handling.
+      throw error;
+    }
+  }
+
+  snapshot(): WorkerExecutionSnapshot {
+    return {
+      "scan-deadlines": { ...this.states["scan-deadlines"] },
+      "verify-audit-integrity": {
+        ...this.states["verify-audit-integrity"]
+      }
+    };
+  }
+}
+
+export const WORKER_JOB_STALE_AFTER_MS =
+  Math.max(SCAN_INTERVAL_MS, AUDIT_VERIFY_INTERVAL_MS) * 2;
+
+export function getWorkerExecutionHealth(
+  snapshot: WorkerExecutionSnapshot,
+  now = Date.now()
+) {
+  const jobs = Object.entries(snapshot).map(([name, state]) => {
+    const lastSuccessMs = state.lastSuccessAt
+      ? Date.parse(state.lastSuccessAt)
+      : Number.NaN;
+
+    const ageMs = Number.isFinite(lastSuccessMs)
+      ? now - lastSuccessMs
+      : null;
+
+    const stale =
+      ageMs === null ||
+      ageMs < 0 ||
+      ageMs > WORKER_JOB_STALE_AFTER_MS;
+
+    return {
+      name,
+      ...state,
+      stale,
+      ageMs
+    };
+  });
+
+  const hasFailures = jobs.some(
+    (job) => job.consecutiveFailures > 0
+  );
+
+  const hasNeverSucceeded = jobs.some(
+    (job) => job.lastSuccessAt === null
+  );
+
+  const hasStaleJob = jobs.some((job) => job.stale);
+
+  const status = hasFailures
+    ? "DEGRADED"
+    : hasNeverSucceeded
+      ? "UNKNOWN"
+      : hasStaleJob
+        ? "STALE"
+        : "HEALTHY";
+
+  return {
+    status,
+    healthy: status === "HEALTHY",
+    checkedAt: new Date(now).toISOString(),
+    staleAfterMs: WORKER_JOB_STALE_AFTER_MS,
+    jobs
+  };
+}
+
+
 export function createFssaWorkerProcessor(
-  dependencies: FssaWorkerDependencies
+  dependencies: FssaWorkerDependencies,
+  executionTracker = new WorkerExecutionTracker()
 ) {
   return async (job: FssaWorkerJob): Promise<unknown> => {
     switch (job.name) {
       case "scan-deadlines":
-        return dependencies.runDeadlineScan();
+        return executionTracker.run(
+          "scan-deadlines",
+          dependencies.runDeadlineScan
+        );
 
       case "verify-audit-integrity":
-        return dependencies.verifyAuditIntegrity();
+        return executionTracker.run(
+          "verify-audit-integrity",
+          dependencies.verifyAuditIntegrity
+        );
 
       default:
         throw new Error(`Unsupported FSSA worker job: ${job.name}`);
@@ -232,6 +369,8 @@ async function main() {
     | Awaited<ReturnType<typeof auditMonitor.run>>
     | undefined;
 
+  const executionTracker = new WorkerExecutionTracker();
+
   health.get("/health", async () => ({
     status: "ok",
     service: "fssa-auto-apply-worker"
@@ -241,6 +380,16 @@ async function main() {
     const result = getAuditIntegrityHealth(latestAuditIntegrity);
 
     if (result.status !== "HEALTHY") {
+      return reply.code(503).send(result);
+    }
+
+    return reply.code(200).send(result);
+  });
+
+  health.get("/health/worker", async (_request, reply) => {
+    const result = getWorkerExecutionHealth(executionTracker.snapshot());
+
+    if (!result.healthy) {
       return reply.code(503).send(result);
     }
 
@@ -300,7 +449,7 @@ async function main() {
 
           return result;
         }
-      }),
+      }, executionTracker),
       { connection, concurrency: 1 }
     );
     worker.on("error", (error) => console.error("FSSA worker error:", error));
